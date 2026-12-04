@@ -77,6 +77,8 @@ jobs:
             src-tauri/target/release/opendm-app.exe
 
   build-android:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -143,4 +145,16 @@ jobs:
         with:
           name: opendm-android-apk
           path: OpenDM-Android-arm64-release.apk
+
+      - name: Publish direct APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest OpenDM-Android-arm64-release.apk --clobber
+          else
+            gh release create android-latest OpenDM-Android-arm64-release.apk \
+              --title "OpenDM Android APK (Dernière version)" \
+              --notes "Téléchargement direct de l'APK Android arm64 signée (sans archive ZIP)."
+          fi
 
