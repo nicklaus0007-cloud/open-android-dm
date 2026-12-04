@@ -104,19 +104,42 @@ jobs:
       - name: Install Rust & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Initialize & build Android APK
+      - name: Initialize & build Android APK (arm64 release)
         run: |
           npx tauri android init
-          npx tauri android build --apk --debug
+          npx tauri android build --apk --target aarch64
+
+      - name: Sign & align release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found APK: $RAW_APK"
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" /tmp/aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks /tmp/release.keystore \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "env:ANDROID_KEY_PASSWORD" \
+            --out OpenDM-Android-arm64-release.apk \
+            /tmp/aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" verify OpenDM-Android-arm64-release.apk
+          rm -f /tmp/release.keystore /tmp/aligned.apk
+          ls -lh OpenDM-Android-arm64-release.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: opendm-android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: OpenDM-Android-arm64-release.apk
 
