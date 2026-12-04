@@ -240,11 +240,14 @@ def patch_gradle() -> None:
             content,
             count=1,
         )
-    # Disable R8 minification & resource shrinking so Jackson VideoInfo/VideoFormat/YoutubeDL classes are never stripped
-    content = re.sub(r"isMinifyEnabled\s*=\s*[^\r\n]+", "isMinifyEnabled = false", content)
-    content = re.sub(r"isShrinkResources\s*=\s*[^\r\n]+", "isShrinkResources = false", content)
+    # Disable R8 minification & resource shrinking (Tauri uses `minifyEnabled = true` or `isMinifyEnabled = true`)
+    content = re.sub(r"\b(?:isMinifyEnabled|minifyEnabled)\s*=\s*[^\r\n]+", "isMinifyEnabled = false", content)
+    content = re.sub(r"\b(?:isShrinkResources|shrinkResources)\s*=\s*[^\r\n]+", "isShrinkResources = false", content)
     app_gradle.write_text(content, encoding="utf-8")
     print("Upgraded youtubedl-android to 0.18.1, disabled R8 minification, and enabled legacy jniLibs packaging")
+    for line in content.splitlines():
+        if any(k in line for k in ("Minify", "minify", "Shrink", "shrink", "getByName(\"release\")")):
+            print("  gradle:", line.strip())
 
     proguard_file = APP_DIR / "proguard-rules.pro"
     keep_rules = """
@@ -252,6 +255,9 @@ def patch_gradle() -> None:
 -keep class com.fasterxml.jackson.** { *; }
 -keep class org.opendm.app.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-dontwarn java.beans.ConstructorProperties
+-dontwarn java.beans.Transient
+-dontwarn java.beans.**
 """
     existing_pg = proguard_file.read_text(encoding="utf-8") if proguard_file.exists() else ""
     if "com.yausername.**" not in existing_pg:
