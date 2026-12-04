@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -12,13 +13,16 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
@@ -30,6 +34,7 @@ import kotlin.concurrent.thread
 class OpenDmBrowserActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var urlBar: EditText
     private lateinit var fabDownload: Button
     private val detectedStreams = CopyOnWriteArrayList<String>()
 
@@ -45,9 +50,85 @@ class OpenDmBrowserActivity : AppCompatActivity() {
         return adHosts.any { h == it || h.endsWith(".$it") }
     }
 
+    private fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        if (!trimmed.contains(" ") && trimmed.contains(".")) {
+            return "https://$trimmed"
+        }
+        return "https://www.google.com/search?q=" + URLEncoder.encode(trimmed, "UTF-8")
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16, 16, 16, 16)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+        }
+
+        val btnBack = Button(this).apply {
+            text = "←"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener {
+                if (webView.canGoBack()) webView.goBack() else finish()
+            }
+        }
+
+        urlBar = EditText(this).apply {
+            hint = "Rechercher ou inscrire l'URL..."
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(24, 16, 24, 16)
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_GO
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                    val target = normalizeUrl(text.toString())
+                    webView.loadUrl(target)
+                    true
+                } else false
+            }
+        }
+
+        val btnGo = Button(this).apply {
+            text = "→"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#3B82F6"))
+            setOnClickListener {
+                val target = normalizeUrl(urlBar.text.toString())
+                webView.loadUrl(target)
+            }
+        }
+
+        val btnClose = Button(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { finish() }
+        }
+
+        topBar.addView(btnBack, LinearLayout.LayoutParams(110, LinearLayout.LayoutParams.WRAP_CONTENT))
+        topBar.addView(urlBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(btnGo, LinearLayout.LayoutParams(120, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(12, 0, 4, 0)
+        })
+        topBar.addView(btnClose, LinearLayout.LayoutParams(110, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val root = FrameLayout(this)
         webView = WebView(this)
@@ -102,6 +183,9 @@ class OpenDmBrowserActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (url != null) {
+                    runOnUiThread { urlBar.setText(url) }
+                }
                 // Always show the capture button on video/streaming pages
                 if (url != null && (url.contains("youtube.com/watch") || url.contains("youtu.be") || detectedStreams.isNotEmpty())) {
                     fabDownload.visibility = View.VISIBLE
@@ -131,9 +215,20 @@ class OpenDmBrowserActivity : AppCompatActivity() {
             )
         )
         root.addView(fabDownload, fabParams)
-        setContentView(root)
 
-        val initialUrl = intent.getStringExtra("url") ?: "https://www.youtube.com"
+        container.addView(topBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        container.addView(root, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+        setContentView(container)
+
+        val initialUrl = normalizeUrl(intent.getStringExtra("url") ?: "https://www.youtube.com")
+        urlBar.setText(initialUrl)
         webView.loadUrl(initialUrl)
     }
 

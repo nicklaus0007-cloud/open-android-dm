@@ -84,6 +84,7 @@ object OpenDmMediaBridge {
             val reader = BufferedReader(InputStreamReader(s.getInputStream()))
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
+            val method = parts.getOrNull(0) ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
 
             var contentLength = 0
@@ -93,6 +94,19 @@ object OpenDmMediaBridge {
                 if (line.lowercase().startsWith("content-length:")) {
                     contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
                 }
+            }
+
+            if (method.equals("OPTIONS", ignoreCase = true)) {
+                val out = s.getOutputStream()
+                val headers = "HTTP/1.1 204 No Content\r\n" +
+                    "Access-Control-Allow-Origin: *\r\n" +
+                    "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+                    "Access-Control-Allow-Headers: Content-Type\r\n" +
+                    "Content-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(headers.toByteArray(Charsets.UTF_8))
+                out.flush()
+                return
             }
 
             val bodyChars = CharArray(contentLength)
@@ -147,7 +161,13 @@ object OpenDmMediaBridge {
 
             val out = s.getOutputStream()
             val bytes = respBody.toByteArray(Charsets.UTF_8)
-            val headers = "HTTP/1.1 $status OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+            val headers = "HTTP/1.1 $status OK\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+                "Access-Control-Allow-Headers: Content-Type\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
             out.write(headers.toByteArray(Charsets.UTF_8))
             out.write(bytes)
             out.flush()

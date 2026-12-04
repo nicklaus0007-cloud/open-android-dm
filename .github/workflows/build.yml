@@ -112,6 +112,7 @@ jobs:
       - name: Initialize & build Android APK (arm64 release)
         run: |
           npx tauri android init
+          python3 scripts/patch-android.py
           npx tauri android build --apk --target aarch64
 
       - name: Sign & align release APK

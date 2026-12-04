@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   ArrowDown,
+  ArrowRight,
   Bookmark,
   Copy,
   Folder,
@@ -89,9 +90,38 @@ export const MobileView: React.FC<Props> = ({
     (t) => t.stage === "completed" && !privateIds.includes(t.id)
   );
 
+  const normalizeToUrl = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (/^[^\s]+\.[^\s]{2,}/.test(trimmed)) return `https://${trimmed}`;
+    return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+  };
+
+  const openIntegratedBrowser = async (targetUrl?: string) => {
+    const raw = (targetUrl ?? urlInput).trim();
+    if (!raw) return;
+    const finalUrl = normalizeToUrl(raw);
+    setUrlInput(finalUrl);
+    setError(null);
+    if (/android/i.test(navigator.userAgent)) {
+      try {
+        const resp = await fetch("http://127.0.0.1:45679/open-browser", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: finalUrl }),
+        });
+        if (resp.ok) return;
+      } catch {
+        // fallback to analyze if bridge isn't reachable
+      }
+    }
+    await handleAnalyze(finalUrl);
+  };
+
   const handleAnalyze = async (targetUrl?: string) => {
-    const u = (targetUrl ?? urlInput).trim();
-    if (!u) return;
+    const raw = (targetUrl ?? urlInput).trim();
+    if (!raw) return;
+    const u = normalizeToUrl(raw);
     setUrlInput(u);
     setError(null);
     setProbing(true);
@@ -149,14 +179,23 @@ export const MobileView: React.FC<Props> = ({
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") handleAnalyze();
+            if (e.key === "Enter") openIntegratedBrowser();
           }}
         />
         <button
           className="btn btn-primary"
+          onClick={() => openIntegratedBrowser()}
+          disabled={!urlInput.trim()}
+          title="Aller vers le site"
+          aria-label="Aller vers le site"
+        >
+          <ArrowRight size={15} />
+        </button>
+        <button
+          className="btn btn-icon"
           onClick={() => handleAnalyze()}
           disabled={probing || !urlInput.trim()}
-          title="Analyser"
+          title="Analyser le lien"
         >
           <RefreshCw size={15} className={probing ? "spin" : ""} />
         </button>
