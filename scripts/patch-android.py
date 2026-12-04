@@ -4,12 +4,24 @@
 import pathlib
 import re
 import shutil
+import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / "android-bridge"
 ANDROID = ROOT / "src-tauri" / "gen" / "android"
 APP_DIR = ANDROID / "app"
 JAVA_DIR = APP_DIR / "src" / "main" / "java" / "org" / "opendm" / "app"
+
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+TOOLS_NS = "http://schemas.android.com/tools"
+
+
+def a_attr(name: str) -> str:
+    return f"{{{ANDROID_NS}}}{name}"
+
+
+def t_attr(name: str) -> str:
+    return f"{{{TOOLS_NS}}}{name}"
 
 
 def copy_kotlin_files() -> None:
@@ -25,7 +37,6 @@ def patch_main_activity() -> None:
     if "OpenDmMediaBridge" in text:
         return
 
-    # Ensure imports
     for imp in ["import android.content.Intent", "import android.os.Bundle"]:
         if imp not in text:
             text = text.replace("package org.opendm.app\n", f"package org.opendm.app\n\n{imp}", 1)
@@ -42,7 +53,6 @@ def patch_main_activity() -> None:
     OpenDmMediaBridge.handleShareIntent(intent)
   }
 """
-    # Insert before the last closing brace of class MainActivity
     idx = text.rfind("}")
     if idx != -1:
         text = text[:idx] + override_block + text[idx:]
@@ -52,69 +62,106 @@ def patch_main_activity() -> None:
 
 def patch_manifest() -> None:
     manifest_path = APP_DIR / "src" / "main" / "AndroidManifest.xml"
-    text = manifest_path.read_text(encoding="utf-8")
+    ET.register_namespace("android", ANDROID_NS)
+    ET.register_namespace("tools", TOOLS_NS)
 
-    if "xmlns:tools=" not in text:
-        text = text.replace(
-            'xmlns:android="http://schemas.android.com/apk/res/android"',
-            'xmlns:android="http://schemas.android.com/apk/res/android"\n    xmlns:tools="http://schemas.android.com/tools"',
-            1,
+    tree = ET.parse(manifest_path)
+    root = tree.getroot()
+    # Ensure xmlns:tools is declared on root <manifest>
+    root.set(t_attr("ignore"), "MissingTranslation")
+
+    existing_perms = {
+        el.get(a_attr("name"))
+        for el in root.findall("uses-permission")
+    }
+
+    needed_perms = [
+        ("android.permission.INTERNET", None),
+        ("android.permission.ACCESS_NETWORK_STATE", None),
+        ("android.permission.FOREGROUND_SERVICE", None),
+        ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
+        ("android.permission.POST_NOTIFICATIONS", None),
+        ("android.permission.USE_BIOMETRIC", None),
+        ("android.permission.ACCESS_FINE_LOCATION", "remove"),
+        ("android.permission.ACCESS_COARSE_LOCATION", "remove"),
+        ("android.permission.ACCESS_BACKGROUND_LOCATION", "remove"),
+        ("android.permission.CAMERA", "remove"),
+        ("android.permission.RECORD_AUDIO", "remove"),
+        ("android.permission.READ_CONTACTS", "remove"),
+        ("android.permission.READ_PHONE_STATE", "remove"),
+        ("android.permission.READ_CALL_LOG", "remove"),
+        ("android.permission.READ_SMS", "remove"),
+    ]
+    for perm, node_action in needed_perms:
+        if perm not in existing_perms:
+            el = ET.Element("uses-permission", {a_attr("name"): perm})
+            if node_action:
+                el.set(t_attr("node"), node_action)
+            root.insert(0, el)
+
+    app = root.find("application")
+    assert app is not None, "<application> missing in AndroidManifest.xml"
+    app.set(a_attr("usesCleartextTraffic"), "true")
+    app.set(a_attr("extractNativeLibs"), "true")
+
+    # Add ACTION_SEND intent-filter to MainActivity
+    main_act = None
+    for act in app.findall("activity"):
+        if act.get(a_attr("name")) in (".MainActivity", "org.opendm.app.MainActivity"):
+            main_act = act
+            break
+    if main_act is not None:
+        has_send = any(
+            act.get(a_attr("name")) == "android.intent.action.SEND"
+            for filt in main_act.findall("intent-filter")
+            for act in filt.findall("action")
+        )
+        if not has_send:
+            filt = ET.SubElement(main_act, "intent-filter")
+            ET.SubElement(filt, "action", {a_attr("name"): "android.intent.action.SEND"})
+            ET.SubElement(filt, "category", {a_attr("name"): "android.intent.category.DEFAULT"})
+            ET.SubElement(filt, "data", {a_attr("mimeType"): "text/plain"})
+
+    existing_activities = {act.get(a_attr("name")) for act in app.findall("activity")}
+    if ".OpenDmBrowserActivity" not in existing_activities:
+        ET.SubElement(
+            app,
+            "activity",
+            {
+                a_attr("name"): ".OpenDmBrowserActivity",
+                a_attr("exported"): "false",
+                a_attr("theme"): "@style/Theme.AppCompat.NoActionBar",
+            },
+        )
+    if ".OpenDmPlayerActivity" not in existing_activities:
+        ET.SubElement(
+            app,
+            "activity",
+            {
+                a_attr("name"): ".OpenDmPlayerActivity",
+                a_attr("exported"): "false",
+                a_attr("configChanges"): "orientation|screenSize|keyboardHidden",
+                a_attr("theme"): "@style/Theme.AppCompat.NoActionBar",
+            },
         )
 
-    perms = """    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
-    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
-    <uses-permission android:name="android.permission.READ_CONTACTS" tools:node="remove" />
-    <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
-    <uses-permission android:name="android.permission.READ_CALL_LOG" tools:node="remove" />
-    <uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />
-"""
-    if "FOREGROUND_SERVICE_DATA_SYNC" not in text:
-        text = text.replace("<application", perms + "\n    <application", 1)
-
-    if 'android:usesCleartextTraffic="true"' not in text:
-        text = text.replace(
-            "<application",
-            '<application\n        android:usesCleartextTraffic="true"\n        android:extractNativeLibs="true"',
-            1,
+    existing_services = {svc.get(a_attr("name")) for svc in app.findall("service")}
+    if ".OpenDmForegroundService" not in existing_services:
+        ET.SubElement(
+            app,
+            "service",
+            {
+                a_attr("name"): ".OpenDmForegroundService",
+                a_attr("exported"): "false",
+                a_attr("foregroundServiceType"): "dataSync",
+            },
         )
 
-    send_filter = """            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-        </activity>"""
-    if "android.intent.action.SEND" not in text:
-        text = text.replace("</activity>", send_filter, 1)
-
-    extra_components = """        <activity
-            android:name=".OpenDmBrowserActivity"
-            android:exported="false"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
-        <activity
-            android:name=".OpenDmPlayerActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
-        <service
-            android:name=".OpenDmForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-    </application>"""
-    if "OpenDmBrowserActivity" not in text:
-        text = text.replace("</application>", extra_components, 1)
-
-    manifest_path.write_text(text, encoding="utf-8")
-    print("Patched AndroidManifest.xml")
+    ET.indent(tree, space="    ")
+    tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+    # Validate re-parse
+    ET.parse(manifest_path)
+    print("Patched and validated AndroidManifest.xml")
 
 
 def patch_gradle() -> None:
