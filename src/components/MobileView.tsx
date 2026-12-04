@@ -312,7 +312,17 @@ export const MobileView: React.FC<Props> = ({
       </div>
 
       {/* Main Mobile Content */}
-      <div style={{ flex: 1, overflowY: "auto", padding: 14, position: "relative" }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          overflowX: "hidden",
+          overscrollBehavior: "none",
+          padding: 14,
+          position: "relative",
+        }}
+      >
         {tab === "onglet" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             {/* Social / Video Portals */}
