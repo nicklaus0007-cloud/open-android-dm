@@ -109,7 +109,7 @@ pub fn run() {
     }
 
     builder
-        .setup(|app| {
+        .setup(move |app| {
             let data_dir = app.path().app_data_dir().ok();
             let dl_dir = app.path().download_dir().ok().map(|p| p.join("OpenDM"));
 
@@ -124,6 +124,7 @@ pub fn run() {
             });
 
             app.manage(AppState { engine });
+            app.manage(runtime);
 
             #[cfg(desktop)]
             {
