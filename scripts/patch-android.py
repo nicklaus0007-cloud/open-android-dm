@@ -117,7 +117,6 @@ def patch_manifest() -> None:
     app = root.find("application")
     assert app is not None, "<application> missing in AndroidManifest.xml"
     app.set(a_attr("usesCleartextTraffic"), "true")
-    app.set(a_attr("extractNativeLibs"), "true")
 
     # Add ACTION_SEND intent-filter to MainActivity
     main_act = None
@@ -209,8 +208,15 @@ def patch_gradle() -> None:
             content,
             count=1,
         )
-        app_gradle.write_text(content, encoding="utf-8")
-        print("Added Android dependencies to app/build.gradle.kts")
+    if "useLegacyPackaging" not in content:
+        content = re.sub(
+            r"(android\s*\{)",
+            r"\1\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }",
+            content,
+            count=1,
+        )
+    app_gradle.write_text(content, encoding="utf-8")
+    print("Added Android dependencies and legacy jniLibs packaging to app/build.gradle.kts")
 
 
 if __name__ == "__main__":
