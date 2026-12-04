@@ -67,9 +67,9 @@ pub async fn initialize_environment(config: &OpenDmConfig) -> Result<ToolStatus>
     {
         return Ok(ToolStatus {
             yt_dlp_available: true,
-            yt_dlp_version: Some("youtubedl-android 0.17.2".to_string()),
+            yt_dlp_version: Some("youtubedl-android 0.18.1".to_string()),
             ffmpeg_available: true,
-            ffmpeg_version: Some("ffmpeg-android 0.17.2".to_string()),
+            ffmpeg_version: Some("ffmpeg-android 0.18.1".to_string()),
         });
     }
 

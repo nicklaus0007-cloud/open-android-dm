@@ -524,6 +524,8 @@ table.dl-table tbody tr:hover td {
 .modal {
   width: 560px;
   max-width: 94vw;
+  max-height: 90dvh;
+  overflow-y: auto;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 12px;

@@ -981,8 +981,12 @@ export const MobileView: React.FC<Props> = ({
               className="btn"
               style={{ justifyContent: "flex-start" }}
               onClick={() => {
-                window.open(probe.url, "_blank");
                 setShowFoundMenu(false);
+                if (/android/i.test(navigator.userAgent)) {
+                  void api.openNativeBrowser(probe.url);
+                } else {
+                  window.open(probe.url, "_blank");
+                }
               }}
             >
               <Play size={15} /> Ouvrir

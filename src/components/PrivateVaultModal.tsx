@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ArrowLeft, Lock, ShieldCheck, Trash2, Unlock, Delete } from "lucide-react";
+import { ArrowLeft, Lock, Play, ShieldCheck, Trash2, Unlock, Delete } from "lucide-react";
+import { api } from "../api";
 import type { DownloadTask } from "../types";
 
 interface Props {
@@ -193,6 +194,14 @@ export const PrivateVaultModal: React.FC<Props> = ({
                   <button
                     type="button"
                     className="btn btn-icon"
+                    title="Lire (Lecteur intégré)"
+                    onClick={() => void api.playNativeMedia(t.output_path)}
+                  >
+                    <Play size={14} color="var(--accent)" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon"
                     title="Retirer du coffre"
                     onClick={() => onTogglePrivate(t.id)}
                   >
@@ -201,8 +210,11 @@ export const PrivateVaultModal: React.FC<Props> = ({
                   <button
                     type="button"
                     className="btn btn-icon"
-                    title="Supprimer"
-                    onClick={() => onTogglePrivate(t.id)}
+                    title="Supprimer définitivement"
+                    onClick={() => {
+                      onTogglePrivate(t.id);
+                      void api.removeDownload(t.id);
+                    }}
                   >
                     <Trash2 size={14} />
                   </button>
