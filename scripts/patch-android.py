@@ -41,21 +41,36 @@ def patch_main_activity() -> None:
         if imp not in text:
             text = text.replace("package org.opendm.app\n", f"package org.opendm.app\n\n{imp}", 1)
 
-    override_block = """
+    if "fun onCreate(" in text:
+        text = re.sub(
+            r"(super\.onCreate\([^\)]*\))",
+            r"\1\n    OpenDmMediaBridge.start(this)\n    OpenDmMediaBridge.handleShareIntent(intent)",
+            text,
+            count=1,
+        )
+    else:
+        on_create_block = """
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     OpenDmMediaBridge.start(this)
     OpenDmMediaBridge.handleShareIntent(intent)
   }
+"""
+        idx = text.rfind("}")
+        if idx != -1:
+            text = text[:idx] + on_create_block + text[idx:]
 
+    if "fun onNewIntent(" not in text:
+        on_new_intent_block = """
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     OpenDmMediaBridge.handleShareIntent(intent)
   }
 """
-    idx = text.rfind("}")
-    if idx != -1:
-        text = text[:idx] + override_block + text[idx:]
+        idx = text.rfind("}")
+        if idx != -1:
+            text = text[:idx] + on_new_intent_block + text[idx:]
+
     ma.write_text(text, encoding="utf-8")
     print("Patched MainActivity.kt")
 
