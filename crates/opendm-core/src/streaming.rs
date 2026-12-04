@@ -3,8 +3,11 @@ use crate::models::{ContentType, FormatOption, OpenDmConfig, ProbeResult};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::path::Path;
+#[cfg(not(target_os = "android"))]
 use std::process::Stdio;
+#[cfg(not(target_os = "android"))]
 use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(not(target_os = "android"))]
 use tokio::process::Command;
 use tokio::sync::watch;
 
@@ -39,8 +42,9 @@ pub async fn probe_stream_with_headers(
             .await
             .map_err(|e| anyhow!("Pont Android youtubedl-android indisponible: {e}"))?;
         if !resp.status().is_success() {
+            let status = resp.status();
             let txt = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("Android probe HTTP {}: {txt}", resp.status()));
+            return Err(anyhow!("Android probe HTTP {status}: {txt}"));
         }
         let info: Value = resp.json().await?;
         return parse_yt_dlp_json(url, &info);
@@ -485,6 +489,7 @@ where
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64, f32)> {
     // Example: [download]  42.3% of ~  120.50MiB at    4.52MiB/s ETA 00:15
     if !line.contains("[download]") || !line.contains('%') {
@@ -519,6 +524,7 @@ fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64, f32)> {
     Some((downloaded, total_bytes, speed_bps, pct_str as f32))
 }
 
+#[cfg(not(target_os = "android"))]
 fn parse_human_size(s: &str) -> Option<u64> {
     let s = s.trim();
     let units: &[(&str, f64)] = &[
