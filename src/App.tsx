@@ -239,23 +239,25 @@ export function App() {
       : tasks.filter((t) => t.category === cat).length;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${mobileMode ? "is-mobile" : ""}`}>
       <header className="toolbar">
         <div className="brand">
           <span className="brand-badge">OpenDM</span>
-          <span>Gestionnaire de téléchargements</span>
+          {!mobileMode && <span>Gestionnaire de téléchargements</span>}
         </div>
 
         <div className="toolbar-actions">
-          <select
-            className="theme-select"
-            value={theme}
-            onChange={(e) => setTheme(e.target.value as "flux" | "nordic")}
-            title="Palette visuelle"
-          >
-            <option value="flux">Flux Technique</option>
-            <option value="nordic">Nordique Apaisé</option>
-          </select>
+          {!mobileMode && (
+            <select
+              className="theme-select"
+              value={theme}
+              onChange={(e) => setTheme(e.target.value as "flux" | "nordic")}
+              title="Palette visuelle"
+            >
+              <option value="flux">Flux Technique</option>
+              <option value="nordic">Nordique Apaisé</option>
+            </select>
+          )}
           <button
             className="btn btn-icon"
             onClick={() => setMode((m) => (m === "dark" ? "light" : "dark"))}
@@ -282,48 +284,53 @@ export function App() {
           >
             <Lock size={15} color="var(--warning)" />
           </button>
+          {!mobileMode && (
+            <button
+              className="btn btn-icon"
+              onClick={() => setClipboardWatch((v) => !v)}
+              title={
+                clipboardWatch
+                  ? "Surveillance du presse-papiers activée"
+                  : "Activer la surveillance du presse-papiers"
+              }
+              style={
+                clipboardWatch
+                  ? { borderColor: "var(--accent)", color: "var(--accent)" }
+                  : undefined
+              }
+            >
+              {clipboardWatch ? (
+                <ClipboardCheck size={15} />
+              ) : (
+                <Clipboard size={15} />
+              )}
+            </button>
+          )}
+          {!mobileMode && (
+            <button
+              className="btn"
+              onClick={() => setShowBatch(true)}
+              title="Télécharger une liste d'URLs"
+            >
+              <ListPlus size={15} />
+              Lot d'URLs
+            </button>
+          )}
           <button
-            className="btn btn-icon"
-            onClick={() => setClipboardWatch((v) => !v)}
-            title={
-              clipboardWatch
-                ? "Surveillance du presse-papiers activée"
-                : "Activer la surveillance du presse-papiers"
-            }
-            style={
-              clipboardWatch
-                ? { borderColor: "var(--accent)", color: "var(--accent)" }
-                : undefined
-            }
-          >
-            {clipboardWatch ? (
-              <ClipboardCheck size={15} />
-            ) : (
-              <Clipboard size={15} />
-            )}
-          </button>
-          <button
-            className="btn"
-            onClick={() => setShowBatch(true)}
-            title="Télécharger une liste d'URLs"
-          >
-            <ListPlus size={15} />
-            Lot d'URLs
-          </button>
-          <button
-            className="btn btn-primary"
+            className={`btn btn-primary ${mobileMode ? "btn-icon" : ""}`}
             onClick={() => setWorkflow({ step: "select", taskId: null })}
+            title="Ajouter une URL"
           >
             <Plus size={15} />
-            Ajouter une URL
+            {!mobileMode && "Ajouter une URL"}
           </button>
           <button
-            className="btn"
+            className={`btn ${mobileMode ? "btn-icon" : ""}`}
             onClick={() => setShowSettings(true)}
             title="Paramètres"
           >
             <Settings size={15} />
-            Paramètres
+            {!mobileMode && "Paramètres"}
           </button>
         </div>
       </header>
@@ -533,10 +540,12 @@ export function App() {
       )}
 
       <footer className="statusbar">
-        <div>
+        <div className="statusbar-msg">
           {backendOnline
-            ? `Moteur OpenDM actif • Dossier : ${config?.download_dir ?? "—"}`
-            : "Moteur OpenDM hors ligne (démarrez opendm-server ou l'app Tauri)"}
+            ? mobileMode
+              ? "Moteur OpenDM actif"
+              : `Moteur OpenDM actif • Dossier : ${config?.download_dir ?? "—"}`
+            : "Moteur OpenDM hors ligne"}
         </div>
         <div className="tool-pills">
           <span className={tools?.yt_dlp_available ? "tool-ok" : "tool-missing"}>
