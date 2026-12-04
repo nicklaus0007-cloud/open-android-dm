@@ -200,12 +200,14 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
   const pct =
     task?.stage === "completed"
       ? 100
-      : task?.total_bytes && task.total_bytes > 0
-        ? Math.min(
-            100,
-            Math.round((task.downloaded_bytes / task.total_bytes) * 100)
-          )
-        : 0;
+      : task?.progress_pct != null && task.progress_pct > 0
+        ? Math.min(100, Math.round(task.progress_pct))
+        : task?.total_bytes && task.total_bytes > 0
+          ? Math.min(
+              100,
+              Math.round((task.downloaded_bytes / task.total_bytes) * 100)
+            )
+          : 0;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -466,13 +468,21 @@ export const DownloadWorkflowModal: React.FC<Props> = ({
               <span style={{ color: "#38bdf8", fontWeight: 600 }}>
                 {task.stage === "downloading_file"
                   ? "Réception des données..."
-                  : task.stage === "assembling_and_muxing"
-                    ? "Assemblage et Muxing..."
-                    : task.stage === "paused"
-                      ? "En pause"
-                      : task.stage === "failed"
-                        ? `Erreur : ${task.error ?? ""}`
-                        : task.stage}
+                  : task.stage === "detecting_content"
+                    ? "Analyse de la vidéo..."
+                    : task.stage === "processing_stream"
+                      ? "Téléchargement du flux vidéo..."
+                      : task.stage === "queued"
+                        ? "En file d'attente..."
+                        : task.stage === "assembling_and_muxing"
+                          ? "Assemblage et Muxing..."
+                          : task.stage === "post_processing"
+                            ? "Finalisation..."
+                            : task.stage === "paused"
+                              ? "En pause"
+                              : task.stage === "failed"
+                                ? `Erreur : ${task.error ?? ""}`
+                                : task.stage}
               </span>
 
               <span style={{ color: "#94a3b8" }}>Taille du fichier</span>

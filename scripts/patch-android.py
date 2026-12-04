@@ -4,6 +4,7 @@
 import pathlib
 import re
 import shutil
+import urllib.request
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -43,7 +44,7 @@ def patch_main_activity() -> None:
         if "fun onCreate(" in text:
             text = re.sub(
                 r"(super\.onCreate\([^\)]*\))",
-                r"\1\n    OpenDmInsets.apply(this)\n    OpenDmMediaBridge.start(this)\n    OpenDmMediaBridge.handleShareIntent(intent)",
+                r"\1\n    OpenDmInsets.apply(this)\n    OpenDmInsets.requestNotificationsIfNeeded(this)\n    OpenDmMediaBridge.start(this)\n    OpenDmMediaBridge.handleShareIntent(intent)",
                 text,
                 count=1,
             )
@@ -52,6 +53,7 @@ def patch_main_activity() -> None:
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     OpenDmInsets.apply(this)
+    OpenDmInsets.requestNotificationsIfNeeded(this)
     OpenDmMediaBridge.start(this)
     OpenDmMediaBridge.handleShareIntent(intent)
   }
@@ -62,7 +64,7 @@ def patch_main_activity() -> None:
     elif "OpenDmInsets.apply" not in text:
         text = re.sub(
             r"(super\.onCreate\([^\)]*\))",
-            r"\1\n    OpenDmInsets.apply(this)",
+            r"\1\n    OpenDmInsets.apply(this)\n    OpenDmInsets.requestNotificationsIfNeeded(this)",
             text,
             count=1,
         )
@@ -217,8 +219,8 @@ def patch_gradle() -> None:
     app_gradle = APP_DIR / "build.gradle.kts"
     content = app_gradle.read_text(encoding="utf-8")
     deps_block = """
-    implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.biometric:biometric:1.1.0")
@@ -238,8 +240,43 @@ def patch_gradle() -> None:
             content,
             count=1,
         )
+    # Disable R8 minification & resource shrinking so Jackson VideoInfo/VideoFormat/YoutubeDL classes are never stripped
+    content = re.sub(r"isMinifyEnabled\s*=\s*[^\r\n]+", "isMinifyEnabled = false", content)
+    content = re.sub(r"isShrinkResources\s*=\s*[^\r\n]+", "isShrinkResources = false", content)
     app_gradle.write_text(content, encoding="utf-8")
-    print("Added Android dependencies and legacy jniLibs packaging to app/build.gradle.kts")
+    print("Upgraded youtubedl-android to 0.18.1, disabled R8 minification, and enabled legacy jniLibs packaging")
+
+    proguard_file = APP_DIR / "proguard-rules.pro"
+    keep_rules = """
+-keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keep class org.opendm.app.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+"""
+    existing_pg = proguard_file.read_text(encoding="utf-8") if proguard_file.exists() else ""
+    if "com.yausername.**" not in existing_pg:
+        proguard_file.write_text(existing_pg.rstrip() + "\n" + keep_rules, encoding="utf-8")
+        print("Added ProGuard/R8 keep rules to app/proguard-rules.pro")
+
+
+def bundle_latest_ytdlp() -> None:
+    raw_dir = APP_DIR / "src" / "main" / "res" / "raw"
+    target = raw_dir / "ytdlp"
+    try:
+        req = urllib.request.Request(
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp",
+            headers={"User-Agent": "OpenDM-Build/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = resp.read()
+        if len(data) > 1_500_000 and data.startswith(b"#!"):
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            print(f"Bundled latest yt-dlp ({len(data)} bytes) -> {target}")
+        else:
+            print(f"Warning: unexpected yt-dlp download ({len(data)} bytes), using 0.18.1 built-in")
+    except Exception as exc:
+        print(f"Warning: could not fetch latest yt-dlp ({exc}), using 0.18.1 built-in")
 
 
 if __name__ == "__main__":
@@ -247,3 +284,4 @@ if __name__ == "__main__":
     patch_main_activity()
     patch_manifest()
     patch_gradle()
+    bundle_latest_ytdlp()

@@ -125,6 +125,7 @@ mod tests {
             user_agent: None,
             cookies: None,
             download_subtitles: false,
+            progress_pct: Some(100.0),
             error: None,
             created_at: now,
             updated_at: now,

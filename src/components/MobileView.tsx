@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   HardDrive,
   Settings,
   Share2,
@@ -45,6 +46,16 @@ const PORTALS = [
   { name: "TikTok", url: "https://www.tiktok.com", color: "#111827", letter: "T" },
 ];
 
+const RUNNING_STAGES = new Set([
+  "initializing",
+  "queued",
+  "detecting_content",
+  "downloading_file",
+  "processing_stream",
+  "assembling_and_muxing",
+  "post_processing",
+]);
+
 function formatBytes(bytes?: number | null): string {
   if (bytes == null || bytes === 0) return "—";
   const units = ["o", "Ko", "Mo", "Go"];
@@ -55,6 +66,51 @@ function formatBytes(bytes?: number | null): string {
     i++;
   }
   return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function formatMobileEta(sec?: number | null): string {
+  if (sec == null || sec <= 0) return "";
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+function taskPct(t: DownloadTask): number {
+  if (t.stage === "completed") return 100;
+  if (t.progress_pct != null && t.progress_pct > 0) {
+    return Math.min(100, Math.round(t.progress_pct));
+  }
+  if (t.total_bytes && t.total_bytes > 0) {
+    return Math.min(100, Math.round((t.downloaded_bytes / t.total_bytes) * 100));
+  }
+  return 0;
+}
+
+function mobileStageText(t: DownloadTask, pct: number): string {
+  switch (t.stage) {
+    case "initializing":
+    case "queued":
+      return "En file d'attente…";
+    case "detecting_content":
+      return "Analyse de la vidéo…";
+    case "downloading_file":
+    case "processing_stream":
+      return pct > 0 ? `Téléchargement • ${pct}%` : "Démarrage du téléchargement…";
+    case "assembling_and_muxing":
+      return "Conversion / Assemblage FFmpeg…";
+    case "post_processing":
+      return "Finalisation…";
+    case "paused":
+      return "En pause";
+    case "failed":
+      return "Échec du téléchargement";
+    case "scheduled":
+      return "Planifié";
+    case "canceled":
+      return "Annulé";
+    case "completed":
+      return "Terminé";
+  }
 }
 
 export const MobileView: React.FC<Props> = ({
@@ -86,7 +142,25 @@ export const MobileView: React.FC<Props> = ({
   });
   const [error, setError] = useState<string | null>(null);
 
+  const seenTaskIds = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (seenTaskIds.current === null) {
+      seenTaskIds.current = new Set(tasks.map((t) => t.id));
+      return;
+    }
+    const hasNewActive = tasks.some(
+      (t) =>
+        !seenTaskIds.current!.has(t.id) &&
+        !["completed", "failed", "paused", "canceled", "scheduled"].includes(t.stage)
+    );
+    tasks.forEach((t) => seenTaskIds.current!.add(t.id));
+    if (hasNewActive) {
+      setTab("progression");
+    }
+  }, [tasks]);
+
   const activeTasks = tasks.filter((t) => t.stage !== "completed");
+  const runningTasks = tasks.filter((t) => RUNNING_STAGES.has(t.stage));
   const completedTasks = tasks.filter(
     (t) => t.stage === "completed" && !privateIds.includes(t.id)
   );
@@ -152,6 +226,7 @@ export const MobileView: React.FC<Props> = ({
           ? `${config.download_dir}/SD`
           : config?.download_dir,
       segments: config?.default_segments ?? 8,
+      title_hint: probe.title ?? undefined,
     });
     setShowFoundMenu(false);
     onRefresh();
@@ -315,6 +390,61 @@ export const MobileView: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Live Active Download Banner */}
+      {runningTasks.length > 0 && tab !== "progression" && (() => {
+        const first = runningTasks[0];
+        const firstPct = taskPct(first);
+        return (
+          <div
+            onClick={() => setTab("progression")}
+            style={{
+              background: "var(--rail-active)",
+              borderBottom: "1px solid var(--accent)",
+              padding: "8px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              cursor: "pointer",
+            }}
+          >
+            <div className="row" style={{ justifyContent: "space-between", fontSize: 12 }}>
+              <span
+                style={{
+                  fontWeight: 600,
+                  color: "var(--text)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  flex: 1,
+                }}
+              >
+                ⬇ Téléchargement en cours ({runningTasks.length}) : {first.filename} — {firstPct}%
+              </span>
+              <button
+                className="btn btn-primary"
+                style={{ padding: "3px 10px", fontSize: 11 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTab("progression");
+                }}
+              >
+                Voir
+              </button>
+            </div>
+            <div className="progress-bar" style={{ marginBottom: 0 }}>
+              <div
+                className={`progress-fill ${
+                  firstPct === 0 || first.stage === "assembling_and_muxing"
+                    ? "indeterminate"
+                    : ""
+                }`}
+                style={{ width: `${firstPct}%` }}
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Mobile Content */}
       <div
@@ -533,17 +663,27 @@ export const MobileView: React.FC<Props> = ({
               </div>
             ) : (
               activeTasks.map((t) => {
-                const pct =
-                  t.total_bytes && t.total_bytes > 0
-                    ? Math.min(100, Math.round((t.downloaded_bytes / t.total_bytes) * 100))
-                    : 0;
+                const pct = taskPct(t);
+                const isRunning = RUNNING_STAGES.has(t.stage);
+                const isIndeterminate =
+                  isRunning && (pct === 0 || t.stage === "assembling_and_muxing");
+                const etaStr = formatMobileEta(t.eta_seconds);
+                const statusColor =
+                  t.stage === "failed"
+                    ? "var(--danger)"
+                    : t.stage === "paused"
+                      ? "var(--warning)"
+                      : "var(--accent)";
                 return (
                   <div
                     key={t.id}
                     onClick={() => onOpenTaskModal(t)}
                     style={{
                       background: "var(--bg-panel)",
-                      border: "1px solid var(--border)",
+                      border:
+                        t.stage === "failed"
+                          ? "1px solid var(--danger)"
+                          : "1px solid var(--border)",
                       borderRadius: 10,
                       padding: 12,
                       display: "flex",
@@ -551,8 +691,24 @@ export const MobileView: React.FC<Props> = ({
                       gap: 8,
                     }}
                   >
-                    <div className="row" style={{ justifyContent: "space-between" }}>
-                      <div className="filename-main" style={{ flex: 1 }}>
+                    <div
+                      className="row"
+                      style={{ justifyContent: "space-between", alignItems: "flex-start" }}
+                    >
+                      <div
+                        style={{
+                          flex: 1,
+                          fontWeight: 600,
+                          fontSize: 13.5,
+                          color: "var(--text)",
+                          whiteSpace: "normal",
+                          wordBreak: "break-word",
+                          display: "-webkit-box",
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: "vertical",
+                          overflow: "hidden",
+                        }}
+                      >
                         {t.filename}
                       </div>
                       <button
@@ -565,8 +721,27 @@ export const MobileView: React.FC<Props> = ({
                         <X size={14} />
                       </button>
                     </div>
-                    <div className="progress-bar">
-                      <div className="progress-fill" style={{ width: `${pct}%` }} />
+                    <div
+                      className={`progress-bar ${
+                        t.stage === "failed"
+                          ? "failed"
+                          : t.stage === "paused"
+                            ? "paused"
+                            : ""
+                      }`}
+                    >
+                      <div
+                        className={`progress-fill ${
+                          t.stage === "failed"
+                            ? "failed"
+                            : t.stage === "paused"
+                              ? "paused"
+                              : isIndeterminate
+                                ? "indeterminate"
+                                : ""
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
                     </div>
                     <div
                       className="row"
@@ -577,10 +752,18 @@ export const MobileView: React.FC<Props> = ({
                       }}
                     >
                       <span>
-                        {formatBytes(t.downloaded_bytes)} / {formatBytes(t.total_bytes)}
+                        {t.downloaded_bytes > 0 && t.total_bytes
+                          ? `${formatBytes(t.downloaded_bytes)} / ${formatBytes(t.total_bytes)}`
+                          : pct > 0
+                            ? `${pct}%`
+                            : t.stage === "failed"
+                              ? "Interrompu"
+                              : "Préparation…"}
                       </span>
-                      <span style={{ color: "var(--accent)", fontWeight: 600 }}>
-                        {t.speed_bps > 0 ? `${formatBytes(t.speed_bps)}/s` : t.stage}
+                      <span style={{ color: statusColor, fontWeight: 600 }}>
+                        {t.speed_bps > 0
+                          ? `${formatBytes(t.speed_bps)}/s${etaStr ? ` • ${etaStr}` : ""}`
+                          : mobileStageText(t, pct)}
                       </span>
                       <button
                         className="btn btn-icon"
@@ -593,13 +776,45 @@ export const MobileView: React.FC<Props> = ({
                           }
                         }}
                       >
-                        {t.stage === "paused" || t.stage === "failed" ? (
+                        {t.stage === "failed" ? (
+                          <RotateCcw size={14} />
+                        ) : t.stage === "paused" ? (
                           <Play size={14} />
                         ) : (
                           <Pause size={14} />
                         )}
                       </button>
                     </div>
+                    {t.stage === "failed" && t.error && (
+                      <div
+                        className="error-box"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span
+                          style={{
+                            flex: 1,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {t.error}
+                        </span>
+                        <button
+                          className="btn btn-primary"
+                          style={{ padding: "3px 8px", fontSize: 11 }}
+                          onClick={() => api.resumeDownload(t.id)}
+                        >
+                          Réessayer
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -663,9 +878,26 @@ export const MobileView: React.FC<Props> = ({
                   }}
                 >
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="filename-main">{t.filename}</div>
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 13.5,
+                        color: "var(--text)",
+                        whiteSpace: "normal",
+                        wordBreak: "break-word",
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }}
+                    >
+                      {t.filename}
+                    </div>
                     <div className="filename-sub">
-                      {formatBytes(t.downloaded_bytes)} • {t.output_path}
+                      {formatBytes(t.downloaded_bytes || t.total_bytes)} •{" "}
+                      {/android/i.test(navigator.userAgent)
+                        ? `Téléchargements/OpenDM/${t.filename}`
+                        : t.output_path}
                     </div>
                   </div>
                   <div

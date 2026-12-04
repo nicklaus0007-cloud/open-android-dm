@@ -26,6 +26,17 @@ const STREAMING_DOMAINS: &[&str] = &[
 /// Stage 3: Type de Contenu
 /// Determines whether a URL is a StandardFile (direct HTTP/HTTPS) or StreamingVideo (HLS/DASH/YouTube/etc.)
 pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
+    probe_url_with_headers(client, url_str, config, None, None, None).await
+}
+
+pub async fn probe_url_with_headers(
+    client: &Client,
+    url_str: &str,
+    config: &OpenDmConfig,
+    referrer: Option<&str>,
+    user_agent: Option<&str>,
+    cookies: Option<&str>,
+) -> Result<ProbeResult> {
     let parsed = Url::parse(url_str)?;
     let host = parsed.host_str().unwrap_or("").to_lowercase();
     let path_lower = parsed.path().to_lowercase();
@@ -36,7 +47,10 @@ pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) ->
         .any(|d| host == *d || host.ends_with(&format!(".{d}")));
 
     if is_manifest || is_streaming_domain {
-        if let Ok(mut stream_probe) = streaming::probe_stream(url_str, config).await {
+        if let Ok(mut stream_probe) =
+            streaming::probe_stream_with_headers(url_str, config, referrer, user_agent, cookies)
+                .await
+        {
             stream_probe.content_type = ContentType::StreamingVideo;
             return Ok(stream_probe);
         }
@@ -69,13 +83,17 @@ pub async fn probe_url(client: &Client, url_str: &str, config: &OpenDmConfig) ->
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).trim().to_lowercase());
 
-    // If server returns HTML page for a non-file URL, try yt-dlp as fallback
+    // If server returns HTML/playlist for a non-file URL, try yt-dlp as fallback
     if let Some(ref mime) = mime_type {
         if mime == "application/vnd.apple.mpegurl"
             || mime == "application/x-mpegurl"
             || mime == "application/dash+xml"
         {
-            if let Ok(stream_probe) = streaming::probe_stream(url_str, config).await {
+            if let Ok(stream_probe) = streaming::probe_stream_with_headers(
+                url_str, config, referrer, user_agent, cookies,
+            )
+            .await
+            {
                 return Ok(stream_probe);
             }
         }
@@ -180,6 +198,31 @@ pub fn sanitize_filename(name: &str) -> String {
             _ => c,
         })
         .collect()
+}
+
+pub fn is_generic_filename(name: &str) -> bool {
+    let stem = std::path::Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name)
+        .trim()
+        .to_lowercase();
+    matches!(
+        stem.as_str(),
+        "" | "video"
+            | "watch"
+            | "playlist"
+            | "index"
+            | "master"
+            | "manifest"
+            | "stream"
+            | "playback"
+            | "download"
+            | "media"
+            | "file"
+            | "shorts"
+            | "reel"
+    )
 }
 
 #[cfg(test)]

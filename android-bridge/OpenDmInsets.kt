@@ -58,4 +58,16 @@ object OpenDmInsets {
             e.printStackTrace()
         }
     }
+
+    fun requestNotificationsIfNeeded(activity: Activity) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                val perm = android.Manifest.permission.POST_NOTIFICATIONS
+                if (activity.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    activity.requestPermissions(arrayOf(perm), 4567)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
 }

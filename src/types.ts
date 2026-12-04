@@ -81,6 +81,7 @@ export interface DownloadTask {
   user_agent?: string | null;
   cookies?: string | null;
   download_subtitles?: boolean;
+  progress_pct?: number | null;
   error?: string | null;
   created_at: string;
   updated_at: string;
@@ -97,6 +98,7 @@ export interface StartDownloadRequest {
   user_agent?: string;
   cookies?: string;
   download_subtitles?: boolean;
+  title_hint?: string;
   scheduled_at?: string | null;
 }
 

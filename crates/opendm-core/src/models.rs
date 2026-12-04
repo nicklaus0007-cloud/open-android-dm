@@ -100,6 +100,8 @@ pub struct DownloadTask {
     pub user_agent: Option<String>,
     pub cookies: Option<String>,
     pub download_subtitles: bool,
+    #[serde(default)]
+    pub progress_pct: Option<f32>,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -118,6 +120,8 @@ pub struct StartDownloadRequest {
     pub cookies: Option<String>,
     #[serde(default)]
     pub download_subtitles: bool,
+    #[serde(default)]
+    pub title_hint: Option<String>,
     pub scheduled_at: Option<DateTime<Utc>>,
 }
 

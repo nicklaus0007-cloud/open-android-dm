@@ -12,18 +12,35 @@ use tokio::sync::watch;
 /// On Desktop: uses `yt-dlp -J`.
 /// On Android: delegates to the embedded Kotlin `youtubedl-android` + `ffmpeg` bridge on 127.0.0.1:45679.
 pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResult> {
+    probe_stream_with_headers(url, config, None, None, None).await
+}
+
+pub async fn probe_stream_with_headers(
+    url: &str,
+    config: &OpenDmConfig,
+    referrer: Option<&str>,
+    user_agent: Option<&str>,
+    cookies: Option<&str>,
+) -> Result<ProbeResult> {
     #[cfg(target_os = "android")]
     {
         let _ = config;
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:45679/probe")
-            .json(&serde_json::json!({ "url": url }))
+            .json(&serde_json::json!({
+                "url": url,
+                "referrer": referrer.unwrap_or(""),
+                "user_agent": user_agent.unwrap_or(""),
+                "cookies": cookies.unwrap_or(""),
+            }))
+            .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
             .map_err(|e| anyhow!("Pont Android youtubedl-android indisponible: {e}"))?;
         if !resp.status().is_success() {
-            return Err(anyhow!("Android probe HTTP {}", resp.status()));
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("Android probe HTTP {}: {txt}", resp.status()));
         }
         let info: Value = resp.json().await?;
         return parse_yt_dlp_json(url, &info);
@@ -33,8 +50,19 @@ pub async fn probe_stream(url: &str, config: &OpenDmConfig) -> Result<ProbeResul
     {
         let yt_dlp = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
 
-        let output = Command::new(yt_dlp)
-            .args(["-J", "--no-playlist", "--no-warnings", url])
+        let mut cmd = Command::new(yt_dlp);
+        cmd.args(["-J", "--no-playlist", "--no-warnings"]);
+        if let Some(r) = referrer.filter(|s| !s.is_empty()) {
+            cmd.args(["--referer", r]);
+        }
+        if let Some(ua) = user_agent.filter(|s| !s.is_empty()) {
+            cmd.args(["--user-agent", ua]);
+        }
+        if let Some(c) = cookies.filter(|s| !s.is_empty()) {
+            cmd.args(["--add-header", &format!("Cookie:{c}")]);
+        }
+        let output = cmd
+            .arg(url)
             .output()
             .await
             .map_err(|e| anyhow!("Impossible de lancer yt-dlp ({yt_dlp}): {e}"))?;
@@ -151,10 +179,22 @@ fn parse_yt_dlp_json(url: &str, info: &Value) -> Result<ProbeResult> {
     })
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct StreamProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub progress_pct: Option<f32>,
+    pub eta_seconds: Option<u64>,
+    pub muxing: bool,
+    pub resolved_title: Option<String>,
+    pub final_path: Option<String>,
+}
+
 pub fn default_fallback_formats() -> Vec<FormatOption> {
     vec![
         FormatOption {
-            format_id: "bestvideo+bestaudio/best".to_string(),
+            format_id: "bv*+ba/b".to_string(),
             ext: "mp4".to_string(),
             resolution: Some("Best".to_string()),
             fps: None,
@@ -166,7 +206,7 @@ pub fn default_fallback_formats() -> Vec<FormatOption> {
             label: "Meilleure qualité (MP4/MKV)".to_string(),
         },
         FormatOption {
-            format_id: "bestvideo[height<=1080]+bestaudio/best[height<=1080]".to_string(),
+            format_id: "bv*[height<=1080]+ba/b[height<=1080]/b".to_string(),
             ext: "mp4".to_string(),
             resolution: Some("1080p".to_string()),
             fps: None,
@@ -178,7 +218,7 @@ pub fn default_fallback_formats() -> Vec<FormatOption> {
             label: "Full HD 1080p (MP4)".to_string(),
         },
         FormatOption {
-            format_id: "bestvideo[height<=720]+bestaudio/best[height<=720]".to_string(),
+            format_id: "bv*[height<=720]+ba/b[height<=720]/b".to_string(),
             ext: "mp4".to_string(),
             resolution: Some("720p".to_string()),
             fps: None,
@@ -190,7 +230,7 @@ pub fn default_fallback_formats() -> Vec<FormatOption> {
             label: "HD 720p (MP4)".to_string(),
         },
         FormatOption {
-            format_id: "bestaudio/best".to_string(),
+            format_id: "ba/b".to_string(),
             ext: "mp3".to_string(),
             resolution: None,
             fps: None,
@@ -221,15 +261,18 @@ pub async fn download_stream<F>(
     mut on_progress: F,
 ) -> Result<()>
 where
-    F: FnMut(u64, Option<u64>, u64) + Send,
+    F: FnMut(StreamProgress) + Send,
 {
     #[cfg(target_os = "android")]
     {
-        let _ = (config, &mut cancel_rx);
+        let _ = config;
         let client = reqwest::Client::new();
+        let process_id = uuid::Uuid::new_v4().to_string();
+
         let resp = client
-            .post("http://127.0.0.1:45679/download")
+            .post("http://127.0.0.1:45679/download/start")
             .json(&serde_json::json!({
+                "process_id": process_id,
                 "url": url,
                 "output_path": output_path.to_string_lossy(),
                 "format_id": format_id,
@@ -239,107 +282,210 @@ where
                 "cookies": cookies,
                 "download_subtitles": download_subtitles,
             }))
+            .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|e| anyhow!("Pont Android youtubedl-android indisponible: {e}"))?;
 
         if !resp.status().is_success() {
             let txt = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("Android stream download error: {txt}"));
+            return Err(anyhow!("Android stream start error: {txt}"));
         }
-        on_progress(1, Some(1), 0);
-        return Ok(());
+
+        let status_url = format!("http://127.0.0.1:45679/download/status?id={process_id}");
+        let mut consecutive_errors = 0u32;
+
+        loop {
+            tokio::select! {
+                changed = cancel_rx.changed() => {
+                    if changed.is_ok() && *cancel_rx.borrow() {
+                        let _ = client
+                            .post("http://127.0.0.1:45679/download/cancel")
+                            .json(&serde_json::json!({ "process_id": process_id }))
+                            .send()
+                            .await;
+                        return Err(anyhow!("Téléchargement annulé ou mis en pause"));
+                    }
+                }
+                _ = tokio::time::sleep(tokio::time::Duration::from_millis(350)) => {
+                    match client
+                        .get(&status_url)
+                        .timeout(std::time::Duration::from_secs(5))
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {
+                            consecutive_errors = 0;
+                            if let Ok(val) = r.json::<Value>().await {
+                                let status = val
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("running");
+                                let downloaded_bytes = val
+                                    .get("downloaded_bytes")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let total_bytes = val
+                                    .get("total_bytes")
+                                    .and_then(|v| v.as_u64());
+                                let speed_bps = val
+                                    .get("speed_bps")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let progress_pct = val
+                                    .get("progress_pct")
+                                    .and_then(|v| v.as_f64())
+                                    .map(|p| p as f32);
+                                let eta_seconds = val
+                                    .get("eta_seconds")
+                                    .and_then(|v| v.as_u64());
+                                let resolved_title = val
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+                                let final_path = val
+                                    .get("final_path")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+
+                                on_progress(StreamProgress {
+                                    downloaded_bytes,
+                                    total_bytes,
+                                    speed_bps,
+                                    progress_pct,
+                                    eta_seconds,
+                                    muxing: status == "muxing",
+                                    resolved_title,
+                                    final_path,
+                                });
+
+                                match status {
+                                    "completed" => return Ok(()),
+                                    "canceled" => return Err(anyhow!("Téléchargement annulé ou mis en pause")),
+                                    "failed" => {
+                                        let err = val
+                                            .get("error")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("Erreur de téléchargement yt-dlp");
+                                        return Err(anyhow!("{err}"));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Ok(r) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors > 10 {
+                                return Err(anyhow!("Suivi Android HTTP {}", r.status()));
+                            }
+                        }
+                        Err(e) => {
+                            consecutive_errors += 1;
+                            if consecutive_errors > 15 {
+                                return Err(anyhow!("Connexion au pont Android perdue: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(not(target_os = "android"))]
     {
         let yt_dlp = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
-    let fmt = format_id.unwrap_or("bestvideo+bestaudio/best");
+        let fmt = format_id.unwrap_or("bv*+ba/b");
 
-    let mut cmd = Command::new(yt_dlp);
-    cmd.args([
-        "--newline",
-        "--no-playlist",
-        "-f",
-        fmt,
-        "-o",
-        &output_path.to_string_lossy(),
-    ]);
+        let mut cmd = Command::new(yt_dlp);
+        cmd.args([
+            "--newline",
+            "--no-playlist",
+            "-f",
+            fmt,
+            "-o",
+            &output_path.to_string_lossy(),
+        ]);
 
-    if let Some(r) = referrer {
-        cmd.args(["--referer", r]);
-    }
-    if let Some(ua) = user_agent {
-        cmd.args(["--user-agent", ua]);
-    }
-    if let Some(c) = cookies {
-        cmd.args(["--add-header", &format!("Cookie:{c}")]);
-    }
-    if download_subtitles {
-        cmd.args(["--write-subs", "--sub-langs", "all", "--embed-subs"]);
-    }
-
-    if let Some(ffmpeg) = &config.ffmpeg_path {
-        cmd.args(["--ffmpeg-location", ffmpeg]);
-    }
-
-    if let Some(container) = target_container {
-        match container.to_lowercase().as_str() {
-            "mp3" | "m4a" | "opus" | "flac" => {
-                cmd.args(["-x", "--audio-format", container]);
-            }
-            "mp4" | "mkv" | "webm" => {
-                cmd.args(["--merge-output-format", container]);
-            }
-            _ => {}
+        if let Some(r) = referrer {
+            cmd.args(["--referer", r]);
         }
-    }
+        if let Some(ua) = user_agent {
+            cmd.args(["--user-agent", ua]);
+        }
+        if let Some(c) = cookies {
+            cmd.args(["--add-header", &format!("Cookie:{c}")]);
+        }
+        if download_subtitles {
+            cmd.args(["--write-subs", "--sub-langs", "all", "--embed-subs"]);
+        }
 
-    cmd.arg(url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        if let Some(ffmpeg) = &config.ffmpeg_path {
+            cmd.args(["--ffmpeg-location", ffmpeg]);
+        }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("Échec du lancement de yt-dlp ({yt_dlp}): {e}"))?;
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("Impossible de lire la sortie de yt-dlp"))?;
-    let mut reader = BufReader::new(stdout).lines();
-
-    loop {
-        tokio::select! {
-            changed = cancel_rx.changed() => {
-                if changed.is_ok() && *cancel_rx.borrow() {
-                    let _ = child.kill().await;
-                    return Err(anyhow!("Téléchargement annulé ou mis en pause"));
+        if let Some(container) = target_container {
+            match container.to_lowercase().as_str() {
+                "mp3" | "m4a" | "opus" | "flac" => {
+                    cmd.args(["-x", "--audio-format", container]);
                 }
+                "mp4" | "mkv" | "webm" => {
+                    cmd.args(["--merge-output-format", container]);
+                }
+                _ => {}
             }
-            line = reader.next_line() => {
-                match line? {
-                    Some(text) => {
-                        if let Some((dl, total, speed)) = parse_yt_dlp_progress(&text) {
-                            on_progress(dl, total, speed);
-                        }
+        }
+
+        cmd.arg(url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| anyhow!("Échec du lancement de yt-dlp ({yt_dlp}): {e}"))?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("Impossible de lire la sortie de yt-dlp"))?;
+        let mut reader = BufReader::new(stdout).lines();
+
+        loop {
+            tokio::select! {
+                changed = cancel_rx.changed() => {
+                    if changed.is_ok() && *cancel_rx.borrow() {
+                        let _ = child.kill().await;
+                        return Err(anyhow!("Téléchargement annulé ou mis en pause"));
                     }
-                    None => break,
+                }
+                line = reader.next_line() => {
+                    match line? {
+                        Some(text) => {
+                            if let Some((dl, total, speed, pct)) = parse_yt_dlp_progress(&text) {
+                                on_progress(StreamProgress {
+                                    downloaded_bytes: dl,
+                                    total_bytes: total,
+                                    speed_bps: speed,
+                                    progress_pct: Some(pct),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                        None => break,
+                    }
                 }
             }
         }
-    }
 
-    let status = child.wait().await?;
-    if !status.success() {
-        return Err(anyhow!("yt-dlp a échoué avec le code {status}"));
-    }
+        let status = child.wait().await?;
+        if !status.success() {
+            return Err(anyhow!("yt-dlp a échoué avec le code {status}"));
+        }
 
-    Ok(())
+        Ok(())
     }
 }
 
-fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64)> {
+fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64, f32)> {
     // Example: [download]  42.3% of ~  120.50MiB at    4.52MiB/s ETA 00:15
     if !line.contains("[download]") || !line.contains('%') {
         return None;
@@ -370,7 +516,7 @@ fn parse_yt_dlp_progress(line: &str) -> Option<(u64, Option<u64>, u64)> {
         .map(|t| ((t as f64) * (pct_str / 100.0)) as u64)
         .unwrap_or(0);
 
-    Some((downloaded, total_bytes, speed_bps))
+    Some((downloaded, total_bytes, speed_bps, pct_str as f32))
 }
 
 fn parse_human_size(s: &str) -> Option<u64> {

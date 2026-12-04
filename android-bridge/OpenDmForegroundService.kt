@@ -89,28 +89,55 @@ class OpenDmForegroundService : Service() {
 
         val listJson = httpGet("http://127.0.0.1:45678/api/downloads") ?: return
         val arr = JSONArray(listJson)
+        val activeStages = setOf(
+            "initializing",
+            "queued",
+            "detecting_content",
+            "downloading_file",
+            "processing_stream",
+            "assembling_and_muxing",
+            "post_processing"
+        )
         var activeCount = 0
         var firstTitle = ""
+        var firstStage = ""
         var firstPct = 0
 
         for (i in 0 until arr.length()) {
             val item = arr.getJSONObject(i)
             val stage = item.optString("stage", "")
-            if (stage == "downloading_file" || stage == "processing_stream" || stage == "queued") {
+            if (activeStages.contains(stage)) {
                 activeCount++
                 if (firstTitle.isEmpty()) {
                     firstTitle = item.optString("filename", "Téléchargement")
+                    firstStage = stage
+                    val pctFromField = item.optDouble("progress_pct", -1.0)
                     val total = item.optLong("total_bytes", 0L)
                     val dl = item.optLong("downloaded_bytes", 0L)
-                    firstPct = if (total > 0) ((dl * 100) / total).toInt().coerceIn(0, 100) else 0
+                    firstPct = if (!pctFromField.isNaN() && pctFromField >= 0.0) {
+                        pctFromField.toInt().coerceIn(0, 100)
+                    } else if (total > 0) {
+                        ((dl * 100) / total).toInt().coerceIn(0, 100)
+                    } else {
+                        0
+                    }
                 }
             }
         }
 
         if (activeCount > 0) {
-            updateNotif("$activeCount téléchargement(s) en cours", "$firstPct% — $firstTitle", firstPct, true)
+            val indeterminate =
+                (firstPct == 0 && (firstStage == "detecting_content" || firstStage == "queued" || firstStage == "initializing")) ||
+                    firstStage == "assembling_and_muxing"
+            val subtitle = when {
+                firstStage == "detecting_content" -> "Analyse — $firstTitle"
+                firstStage == "assembling_and_muxing" -> "Assemblage — $firstTitle"
+                firstPct > 0 -> "$firstPct% — $firstTitle"
+                else -> "Démarrage — $firstTitle"
+            }
+            updateNotif("$activeCount téléchargement(s) en cours", subtitle, firstPct, true, indeterminate)
         } else {
-            updateNotif("Open Android DM prêt", "Aucun transfert actif", 0, false)
+            updateNotif("Open Android DM prêt", "Aucun transfert actif", 0, false, false)
         }
     }
 
@@ -149,7 +176,13 @@ class OpenDmForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(title: String, text: String, progress: Int, showBar: Boolean): Notification {
+    private fun buildNotification(
+        title: String,
+        text: String,
+        progress: Int,
+        showBar: Boolean,
+        indeterminate: Boolean = false
+    ): Notification {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(title)
@@ -157,13 +190,19 @@ class OpenDmForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (showBar) {
-            builder.setProgress(100, progress, false)
+            builder.setProgress(100, progress, indeterminate)
         }
         return builder.build()
     }
 
-    private fun updateNotif(title: String, text: String, progress: Int, showBar: Boolean) {
+    private fun updateNotif(
+        title: String,
+        text: String,
+        progress: Int,
+        showBar: Boolean,
+        indeterminate: Boolean = false
+    ) {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification(title, text, progress, showBar))
+        nm.notify(NOTIF_ID, buildNotification(title, text, progress, showBar, indeterminate))
     }
 }

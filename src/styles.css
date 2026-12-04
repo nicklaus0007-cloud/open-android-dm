@@ -386,6 +386,20 @@ table.dl-table tbody tr:hover td {
   background: var(--warning);
 }
 
+@keyframes opendm-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.progress-fill.indeterminate {
+  width: 42% !important;
+  animation: opendm-indeterminate 1.25s ease-in-out infinite;
+}
+
 .stage-pill {
   display: inline-block;
   padding: 3px 9px;

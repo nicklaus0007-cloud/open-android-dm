@@ -634,6 +634,18 @@ class OpenDmBrowserActivity : AppCompatActivity() {
         loadTarget(url)
     }
 
+    private fun cleanPageTitle(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var cleaned = raw.trim()
+            .replace(Regex("""^\(\d+\)\s*"""), "")
+            .replace(Regex("""\s*(?:-|—|\||/|•)\s*(YouTube|TikTok|Dailymotion|Vimeo|Instagram|X|Facebook)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+on\s+Vimeo\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val genericTitles = setOf("", "youtube", "tiktok", "home", "accueil", "watch", "dailymotion", "vimeo", "instagram", "x", "facebook")
+        if (genericTitles.contains(cleaned.lowercase())) return null
+        return cleaned
+    }
+
     private fun showCaptureMenu() {
         val pageUrl = webView.url ?: currentPageUrl
         if (pageUrl.isEmpty()) return
@@ -650,7 +662,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                     label = "🎬 Télécharger la vidéo — Meilleure qualité (MP4)",
                     targetUrl = targetForPresets,
                     directStart = true,
-                    formatId = "bestvideo+bestaudio/best",
+                    formatId = "bv*+ba/b",
                     container = "mp4"
                 )
             )
@@ -659,7 +671,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                     label = "📺 Vidéo 1080p Full HD (MP4)",
                     targetUrl = targetForPresets,
                     directStart = true,
-                    formatId = "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+                    formatId = "bv*[height<=1080]+ba/b[height<=1080]/b",
                     container = "mp4"
                 )
             )
@@ -668,7 +680,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                     label = "📱 Vidéo 720p HD (MP4)",
                     targetUrl = targetForPresets,
                     directStart = true,
-                    formatId = "bestvideo[height<=720]+bestaudio/best[height<=720]",
+                    formatId = "bv*[height<=720]+ba/b[height<=720]/b",
                     container = "mp4"
                 )
             )
@@ -677,7 +689,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                     label = "🔉 Vidéo 480p (MP4)",
                     targetUrl = targetForPresets,
                     directStart = true,
-                    formatId = "bestvideo[height<=480]+bestaudio/best[height<=480]",
+                    formatId = "bv*[height<=480]+ba/b[height<=480]/b",
                     container = "mp4"
                 )
             )
@@ -686,7 +698,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                     label = "🎵 Audio uniquement (MP3)",
                     targetUrl = targetForPresets,
                     directStart = true,
-                    formatId = "bestaudio/best",
+                    formatId = "ba/b",
                     container = "mp3"
                 )
             )
@@ -728,7 +740,10 @@ class OpenDmBrowserActivity : AppCompatActivity() {
     private fun sendToOpenDm(choice: CaptureChoice, pageUrl: String) {
         Toast.makeText(this, "Préparation du téléchargement…", Toast.LENGTH_SHORT).show()
         val cookies = CookieManager.getInstance().getCookie(choice.targetUrl)
+            ?.takeIf { it.isNotEmpty() }
+            ?: CookieManager.getInstance().getCookie(pageUrl)
         val ua = webView.settings.userAgentString
+        val titleHint = cleanPageTitle(webView.title ?: currentPageTitle)
         val endpoint = if (choice.directStart) {
             "http://127.0.0.1:45678/api/downloads"
         } else {
@@ -751,6 +766,7 @@ class OpenDmBrowserActivity : AppCompatActivity() {
                         if (!cookies.isNullOrEmpty()) put("cookies", cookies)
                         if (!choice.formatId.isNullOrEmpty()) put("format_id", choice.formatId)
                         if (!choice.container.isNullOrEmpty()) put("target_container", choice.container)
+                        if (!titleHint.isNullOrEmpty()) put("title_hint", titleHint)
                     }
                     .toString()
 

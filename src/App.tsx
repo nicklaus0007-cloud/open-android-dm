@@ -417,14 +417,16 @@ export function App() {
                   const pct =
                     t.stage === "completed"
                       ? 100
-                      : t.total_bytes && t.total_bytes > 0
-                        ? Math.min(
-                            100,
-                            Math.round(
-                              (t.downloaded_bytes / t.total_bytes) * 100
+                      : t.progress_pct != null && t.progress_pct > 0
+                        ? Math.min(100, Math.round(t.progress_pct))
+                        : t.total_bytes && t.total_bytes > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (t.downloaded_bytes / t.total_bytes) * 100
+                              )
                             )
-                          )
-                        : 0;
+                          : 0;
                   const isRunning = ![
                     "completed",
                     "paused",
