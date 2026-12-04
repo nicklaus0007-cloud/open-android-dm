@@ -70,6 +70,7 @@ export const MobileView: React.FC<Props> = ({
 }) => {
   const [tab, setTab] = useState<MobileTab>("onglet");
   const [urlInput, setUrlInput] = useState("");
+  const [urlEdited, setUrlEdited] = useState(true);
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [showFoundMenu, setShowFoundMenu] = useState(false);
@@ -102,6 +103,7 @@ export const MobileView: React.FC<Props> = ({
     if (!raw) return;
     const finalUrl = normalizeToUrl(raw);
     setUrlInput(finalUrl);
+    setUrlEdited(false);
     setError(null);
     if (/android/i.test(navigator.userAgent)) {
       try {
@@ -177,28 +179,35 @@ export const MobileView: React.FC<Props> = ({
           className="input"
           placeholder="Rechercher ou inscrire l'URL..."
           value={urlInput}
-          onChange={(e) => setUrlInput(e.target.value)}
+          onChange={(e) => {
+            setUrlInput(e.target.value);
+            setUrlEdited(true);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") openIntegratedBrowser();
           }}
         />
-        <button
-          className="btn btn-primary"
-          onClick={() => openIntegratedBrowser()}
-          disabled={!urlInput.trim()}
-          title="Aller vers le site"
-          aria-label="Aller vers le site"
-        >
-          <ArrowRight size={15} />
-        </button>
-        <button
-          className="btn btn-icon"
-          onClick={() => handleAnalyze()}
-          disabled={probing || !urlInput.trim()}
-          title="Analyser le lien"
-        >
-          <RefreshCw size={15} className={probing ? "spin" : ""} />
-        </button>
+        {urlEdited || !urlInput.trim() ? (
+          <button
+            className="btn btn-primary"
+            onClick={() => openIntegratedBrowser()}
+            disabled={!urlInput.trim()}
+            title="Aller vers le site"
+            aria-label="Aller vers le site"
+          >
+            <ArrowRight size={15} />
+          </button>
+        ) : (
+          <button
+            className="btn btn-primary"
+            onClick={() => handleAnalyze()}
+            disabled={probing || !urlInput.trim()}
+            title="Actualiser / Analyser"
+            aria-label="Actualiser / Analyser"
+          >
+            <RefreshCw size={15} className={probing ? "spin" : ""} />
+          </button>
+        )}
         <button
           className="btn btn-icon"
           onClick={() => setShowBrowserMenu((v) => !v)}
