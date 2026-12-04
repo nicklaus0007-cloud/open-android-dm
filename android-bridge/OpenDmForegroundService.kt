@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
@@ -36,14 +37,25 @@ class OpenDmForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification("Open Android DM actif", "En attente de téléchargements", 0, false))
+        try {
+            createNotificationChannel()
+            val notif = buildNotification("Open Android DM actif", "En attente de téléchargements", 0, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (_: Throwable) {
+            running = false
+            stopSelf()
+            return
+        }
 
         thread(isDaemon = true, name = "OpenDmFgMonitor") {
             while (running) {
                 try {
                     checkPoliciesAndNotify()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
                 Thread.sleep(2000)
             }

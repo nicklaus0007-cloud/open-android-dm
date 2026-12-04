@@ -39,20 +39,26 @@ object OpenDmMediaBridge {
             } else {
                 appCtx.startService(fgIntent)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
+        }
+
+        thread(isDaemon = true, name = "OpenDmMediaInit") {
+            try {
+                YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx)
+            } catch (e: Throwable) {
+                e.printStackTrace()
+            }
         }
 
         thread(isDaemon = true, name = "OpenDmMediaBridge") {
             try {
-                YoutubeDL.getInstance().init(appCtx)
-                FFmpeg.getInstance().init(appCtx)
-
                 val server = ServerSocket(PORT, 16, InetAddress.getByName("127.0.0.1"))
                 while (true) {
                     val client = server.accept()
                     thread(isDaemon = true) { handleClient(client) }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 e.printStackTrace()
             }
         }
