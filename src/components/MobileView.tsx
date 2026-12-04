@@ -108,8 +108,12 @@ function mobileStageText(t: DownloadTask, pct: number): string {
       return "Planifié";
     case "canceled":
       return "Annulé";
+    case "intercepted":
+      return "Intercepté";
     case "completed":
       return "Terminé";
+    default:
+      return t.stage;
   }
 }
 
