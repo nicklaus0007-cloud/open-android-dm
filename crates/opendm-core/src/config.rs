@@ -63,18 +63,31 @@ pub async fn initialize_environment(config: &OpenDmConfig) -> Result<ToolStatus>
     tokio::fs::create_dir_all(&config.download_dir).await?;
     tokio::fs::create_dir_all(&config.temp_dir).await?;
 
-    let yt_dlp_bin = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
-    let ffmpeg_bin = config.ffmpeg_path.as_deref().unwrap_or("ffmpeg");
+    #[cfg(target_os = "android")]
+    {
+        return Ok(ToolStatus {
+            yt_dlp_available: true,
+            yt_dlp_version: Some("youtubedl-android 0.17.2".to_string()),
+            ffmpeg_available: true,
+            ffmpeg_version: Some("ffmpeg-android 0.17.2".to_string()),
+        });
+    }
 
-    let yt_dlp_version = probe_binary_version(yt_dlp_bin, &["--version"]).await;
-    let ffmpeg_version = probe_binary_version(ffmpeg_bin, &["-version"]).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let yt_dlp_bin = config.yt_dlp_path.as_deref().unwrap_or("yt-dlp");
+        let ffmpeg_bin = config.ffmpeg_path.as_deref().unwrap_or("ffmpeg");
 
-    Ok(ToolStatus {
-        yt_dlp_available: yt_dlp_version.is_some(),
-        yt_dlp_version,
-        ffmpeg_available: ffmpeg_version.is_some(),
-        ffmpeg_version,
-    })
+        let yt_dlp_version = probe_binary_version(yt_dlp_bin, &["--version"]).await;
+        let ffmpeg_version = probe_binary_version(ffmpeg_bin, &["-version"]).await;
+
+        Ok(ToolStatus {
+            yt_dlp_available: yt_dlp_version.is_some(),
+            yt_dlp_version,
+            ffmpeg_available: ffmpeg_version.is_some(),
+            ffmpeg_version,
+        })
+    }
 }
 
 async fn probe_binary_version(bin: &str, args: &[&str]) -> Option<String> {
