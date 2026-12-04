@@ -1,16 +1,26 @@
 package org.opendm.app
 
+import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -25,16 +35,55 @@ object OpenDmMediaBridge {
     private const val PORT = 45679
     @Volatile
     private var started = false
+    @Volatile
+    private var mediaInitialized = false
+    private val initLatch = CountDownLatch(1)
     private lateinit var appCtx: Context
+    @Volatile
+    private var activityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    fun setCurrentActivity(activity: android.app.Activity) {
+        activityRef = java.lang.ref.WeakReference(activity)
+    }
+
+    /** Ouvre le navigateur intégré directement sur l'URL exacte demandée. */
+    fun openBrowser(target: String) {
+        val act = activityRef?.get()
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
+            act.runOnUiThread {
+                val intent = android.content.Intent(act, OpenDmBrowserActivity::class.java).apply {
+                    putExtra("url", target)
+                    addFlags(
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                }
+                act.startActivity(intent)
+            }
+        } else {
+            val intent = android.content.Intent(appCtx, OpenDmBrowserActivity::class.java).apply {
+                putExtra("url", target)
+                addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+            }
+            appCtx.startActivity(intent)
+        }
+    }
 
     fun start(context: Context) {
+        if (context is android.app.Activity) {
+            setCurrentActivity(context)
+        }
         if (started) return
         started = true
         appCtx = context.applicationContext
 
         try {
             val fgIntent = android.content.Intent(appCtx, OpenDmForegroundService::class.java)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 appCtx.startForegroundService(fgIntent)
             } else {
                 appCtx.startService(fgIntent)
@@ -46,8 +95,11 @@ object OpenDmMediaBridge {
             try {
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
+                mediaInitialized = true
             } catch (e: Throwable) {
                 e.printStackTrace()
+            } finally {
+                initLatch.countDown()
             }
         }
 
@@ -64,11 +116,31 @@ object OpenDmMediaBridge {
         }
     }
 
+    private fun ensureMediaReady() {
+        try {
+            initLatch.await(30, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+        }
+        if (!mediaInitialized) {
+            synchronized(this) {
+                if (!mediaInitialized) {
+                    try {
+                        YoutubeDL.getInstance().init(appCtx)
+                        FFmpeg.getInstance().init(appCtx)
+                        mediaInitialized = true
+                    } catch (e: Throwable) {
+                        e.printStackTrace()
+                    }
+                }
+            }
+        }
+    }
+
     /** Traite un lien partagé depuis YouTube, TikTok, Instagram ou Chrome (ACTION_SEND) */
     fun handleShareIntent(intent: android.content.Intent?) {
         if (intent?.action != android.content.Intent.ACTION_SEND) return
         val sharedText = intent.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: return
-        val urlRegex = Regex("https?://\\S+")
+        val urlRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
         val url = urlRegex.find(sharedText)?.value ?: return
 
         thread(isDaemon = true) {
@@ -85,17 +157,48 @@ object OpenDmMediaBridge {
         }
     }
 
+    private fun readHeaderLine(ins: InputStream): String? {
+        val baos = ByteArrayOutputStream()
+        var b = ins.read()
+        if (b == -1) return null
+        while (b != -1 && b != '\n'.code) {
+            if (b != '\r'.code) {
+                baos.write(b)
+            }
+            b = ins.read()
+        }
+        return baos.toString(Charsets.UTF_8.name())
+    }
+
+    private fun parseQueryParam(query: String, name: String): String? {
+        if (query.isEmpty()) return null
+        for (pair in query.split("&")) {
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            if (key == name && idx >= 0) {
+                return try {
+                    URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                } catch (_: Throwable) {
+                    pair.substring(idx + 1)
+                }
+            }
+        }
+        return null
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-            val requestLine = reader.readLine() ?: return
+            val ins = BufferedInputStream(s.getInputStream())
+            val requestLine = readHeaderLine(ins) ?: return
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0) ?: "GET"
-            val path = parts.getOrNull(1) ?: "/"
+            val rawTarget = parts.getOrNull(1) ?: "/"
+            val path = rawTarget.substringBefore("?")
+            val query = rawTarget.substringAfter("?", "")
 
             var contentLength = 0
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readHeaderLine(ins) ?: break
                 if (line.isEmpty()) break
                 if (line.lowercase().startsWith("content-length:")) {
                     contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
@@ -106,8 +209,9 @@ object OpenDmMediaBridge {
                 val out = s.getOutputStream()
                 val headers = "HTTP/1.1 204 No Content\r\n" +
                     "Access-Control-Allow-Origin: *\r\n" +
+                    "Access-Control-Allow-Private-Network: true\r\n" +
                     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-                    "Access-Control-Allow-Headers: Content-Type\r\n" +
+                    "Access-Control-Allow-Headers: Content-Type, Access-Control-Request-Private-Network\r\n" +
                     "Content-Length: 0\r\n" +
                     "Connection: close\r\n\r\n"
                 out.write(headers.toByteArray(Charsets.UTF_8))
@@ -115,35 +219,51 @@ object OpenDmMediaBridge {
                 return
             }
 
-            val bodyChars = CharArray(contentLength)
-            var read = 0
-            while (read < contentLength) {
-                val n = reader.read(bodyChars, read, contentLength - read)
-                if (n <= 0) break
-                read += n
+            val bodyJson = if (contentLength > 0) {
+                val bodyBytes = ByteArray(contentLength)
+                var total = 0
+                while (total < contentLength) {
+                    val n = ins.read(bodyBytes, total, contentLength - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total > 0) {
+                    JSONObject(String(bodyBytes, 0, total, Charsets.UTF_8))
+                } else {
+                    JSONObject()
+                }
+            } else {
+                JSONObject()
             }
-            val bodyJson = if (contentLength > 0) JSONObject(String(bodyChars)) else JSONObject()
 
             val (status, respBody) = try {
                 when (path) {
                     "/probe" -> 200 to handleProbe(bodyJson)
                     "/download" -> 200 to handleDownload(bodyJson)
                     "/open-browser" -> {
-                        val target = bodyJson.optString("url", "https://www.youtube.com")
-                        val intent = android.content.Intent(appCtx, OpenDmBrowserActivity::class.java).apply {
-                            putExtra("url", target)
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        appCtx.startActivity(intent)
+                        val fromBody = bodyJson.optString("url", "")
+                        val fromQuery = parseQueryParam(query, "url") ?: ""
+                        val target = fromBody.ifEmpty { fromQuery }.ifEmpty { "https://www.youtube.com" }
+                        openBrowser(target)
                         200 to """{"ok":true}"""
                     }
                     "/play" -> {
                         val mediaPath = bodyJson.getString("path")
-                        val intent = android.content.Intent(appCtx, OpenDmPlayerActivity::class.java).apply {
-                            putExtra("path", mediaPath)
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val act = activityRef?.get()
+                        if (act != null && !act.isFinishing && !act.isDestroyed) {
+                            act.runOnUiThread {
+                                val intent = android.content.Intent(act, OpenDmPlayerActivity::class.java).apply {
+                                    putExtra("path", mediaPath)
+                                }
+                                act.startActivity(intent)
+                            }
+                        } else {
+                            val intent = android.content.Intent(appCtx, OpenDmPlayerActivity::class.java).apply {
+                                putExtra("path", mediaPath)
+                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            appCtx.startActivity(intent)
                         }
-                        appCtx.startActivity(intent)
                         200 to """{"ok":true}"""
                     }
                     "/vault/lock" -> {
@@ -155,7 +275,7 @@ object OpenDmMediaBridge {
                     "/vault/unlock" -> {
                         val vaultPath = bodyJson.getString("vault_path")
                         val pin = bodyJson.getString("pin")
-                        val destDir = java.io.File(appCtx.filesDir, "Unlocked")
+                        val destDir = File(appCtx.filesDir, "Unlocked")
                         val unlockedPath = OpenDmVaultCrypto.unlockFile(vaultPath, destDir, pin)
                         200 to JSONObject().put("path", unlockedPath).toString()
                     }
@@ -167,10 +287,16 @@ object OpenDmMediaBridge {
 
             val out = s.getOutputStream()
             val bytes = respBody.toByteArray(Charsets.UTF_8)
-            val headers = "HTTP/1.1 $status OK\r\n" +
+            val statusMsg = when (status) {
+                200 -> "OK"
+                404 -> "Not Found"
+                else -> "Internal Server Error"
+            }
+            val headers = "HTTP/1.1 $status $statusMsg\r\n" +
                 "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Private-Network: true\r\n" +
                 "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-                "Access-Control-Allow-Headers: Content-Type\r\n" +
+                "Access-Control-Allow-Headers: Content-Type, Access-Control-Request-Private-Network\r\n" +
                 "Content-Type: application/json\r\n" +
                 "Content-Length: ${bytes.size}\r\n" +
                 "Connection: close\r\n\r\n"
@@ -181,8 +307,20 @@ object OpenDmMediaBridge {
     }
 
     private fun handleProbe(req: JSONObject): String {
+        ensureMediaReady()
         val url = req.getString("url")
-        val info = YoutubeDL.getInstance().getInfo(url)
+        val referrer = req.optString("referrer", "")
+        val userAgent = req.optString("user_agent", "")
+        val cookies = req.optString("cookies", "")
+
+        val probeReq = YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("--socket-timeout", "20")
+            if (referrer.isNotEmpty()) addOption("--referer", referrer)
+            if (userAgent.isNotEmpty()) addOption("--user-agent", userAgent)
+            if (cookies.isNotEmpty()) addOption("--add-header", "Cookie:$cookies")
+        }
+        val info = YoutubeDL.getInstance().getInfo(probeReq)
 
         val formatsArr = JSONArray()
         info.formats?.forEach { f ->
@@ -209,6 +347,7 @@ object OpenDmMediaBridge {
     }
 
     private fun handleDownload(req: JSONObject): String {
+        ensureMediaReady()
         val url = req.getString("url")
         val outputPath = req.getString("output_path")
         val formatId = req.optString("format_id", "bestvideo+bestaudio/best")
@@ -218,9 +357,20 @@ object OpenDmMediaBridge {
         val cookies = req.optString("cookies", "")
         val subtitles = req.optBoolean("download_subtitles", false)
 
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+
+        val extFromPath = outFile.extension.lowercase()
+        val baseNoExt = if (extFromPath.isNotEmpty()) {
+            outputPath.dropLast(extFromPath.length + 1)
+        } else {
+            outputPath
+        }
+        val effContainer = container.lowercase().ifEmpty { extFromPath.ifEmpty { "mp4" } }
+
         val dlReq = YoutubeDLRequest(url)
         dlReq.addOption("-f", formatId.ifEmpty { "bestvideo+bestaudio/best" })
-        dlReq.addOption("-o", outputPath)
+        dlReq.addOption("-o", "$baseNoExt.%(ext)s")
         dlReq.addOption("--no-playlist")
 
         if (referrer.isNotEmpty()) dlReq.addOption("--referer", referrer)
@@ -232,17 +382,51 @@ object OpenDmMediaBridge {
             dlReq.addOption("--embed-subs")
         }
 
-        when (container.lowercase()) {
-            "mp3", "m4a", "opus", "flac" -> {
-                dlReq.addOption("-x")
-                dlReq.addOption("--audio-format", container)
-            }
-            "mp4", "mkv", "webm" -> {
-                dlReq.addOption("--merge-output-format", container)
-            }
+        if (effContainer in listOf("mp3", "m4a", "opus", "flac")) {
+            dlReq.addOption("-x")
+            dlReq.addOption("--audio-format", effContainer)
+        } else {
+            val mergeFmt = if (effContainer in listOf("mp4", "mkv", "webm")) effContainer else "mp4"
+            dlReq.addOption("--merge-output-format", mergeFmt)
         }
 
         YoutubeDL.getInstance().execute(dlReq, null, null)
+
+        if (!outFile.exists()) {
+            val prefix = outFile.nameWithoutExtension + "."
+            val candidate = outFile.parentFile?.listFiles()?.firstOrNull { f ->
+                f.isFile &&
+                    f.name.startsWith(prefix) &&
+                    !f.name.endsWith(".part") &&
+                    !f.name.endsWith(".ytdl")
+            }
+            candidate?.renameTo(outFile)
+        }
+
+        exportToDownloadsMediaStore(outFile)
         return """{"ok":true}"""
+    }
+
+    private fun exportToDownloadsMediaStore(outFile: File) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && outFile.exists() && outFile.length() > 0) {
+                val resolver = appCtx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, outFile.name)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/OpenDM")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(outFile).use { input ->
+                        input.copyTo(out)
+                    }
+                }
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+        } catch (_: Throwable) {
+        }
     }
 }

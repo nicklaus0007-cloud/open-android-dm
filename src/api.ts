@@ -87,4 +87,48 @@ export const api = {
     if (isTauri()) return invoke("take_pending_intercept");
     return httpJson("/intercept/pending");
   },
+
+  /** Android : ouvre le navigateur intégré natif sur l'URL exacte. */
+  async openNativeBrowser(url: string): Promise<boolean> {
+    if (isTauri()) {
+      try {
+        const ok = await invoke<boolean>("open_native_browser", { url });
+        if (ok) return true;
+      } catch {
+        // fallback ci-dessous
+      }
+    }
+    try {
+      const resp = await fetch("http://127.0.0.1:45679/open-browser", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  /** Android : ouvre le lecteur vidéo/audio natif sur le fichier téléchargé. */
+  async playNativeMedia(path: string): Promise<boolean> {
+    if (isTauri()) {
+      try {
+        const ok = await invoke<boolean>("play_native_media", { path });
+        if (ok) return true;
+      } catch {
+        // fallback ci-dessous
+      }
+    }
+    try {
+      const resp = await fetch("http://127.0.0.1:45679/play", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  },
 };

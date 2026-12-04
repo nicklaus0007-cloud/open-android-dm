@@ -34,31 +34,38 @@ def copy_kotlin_files() -> None:
 def patch_main_activity() -> None:
     ma = JAVA_DIR / "MainActivity.kt"
     text = ma.read_text(encoding="utf-8")
-    if "OpenDmMediaBridge" in text:
-        return
 
     for imp in ["import android.content.Intent", "import android.os.Bundle"]:
         if imp not in text:
-            text = text.replace("package org.opendm.app\n", f"package org.opendm.app\n\n{imp}", 1)
+            text = text.replace("package org.opendm.app\n", f"package org.opendm.app\n\n{imp}\n", 1)
 
-    if "fun onCreate(" in text:
-        text = re.sub(
-            r"(super\.onCreate\([^\)]*\))",
-            r"\1\n    OpenDmMediaBridge.start(this)\n    OpenDmMediaBridge.handleShareIntent(intent)",
-            text,
-            count=1,
-        )
-    else:
-        on_create_block = """
+    if "OpenDmMediaBridge" not in text:
+        if "fun onCreate(" in text:
+            text = re.sub(
+                r"(super\.onCreate\([^\)]*\))",
+                r"\1\n    OpenDmInsets.apply(this)\n    OpenDmMediaBridge.start(this)\n    OpenDmMediaBridge.handleShareIntent(intent)",
+                text,
+                count=1,
+            )
+        else:
+            on_create_block = """
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    OpenDmInsets.apply(this)
     OpenDmMediaBridge.start(this)
     OpenDmMediaBridge.handleShareIntent(intent)
   }
 """
-        idx = text.rfind("}")
-        if idx != -1:
-            text = text[:idx] + on_create_block + text[idx:]
+            idx = text.rfind("}")
+            if idx != -1:
+                text = text[:idx] + on_create_block + text[idx:]
+    elif "OpenDmInsets.apply" not in text:
+        text = re.sub(
+            r"(super\.onCreate\([^\)]*\))",
+            r"\1\n    OpenDmInsets.apply(this)",
+            text,
+            count=1,
+        )
 
     if "fun onNewIntent(" not in text:
         on_new_intent_block = """
@@ -70,6 +77,18 @@ def patch_main_activity() -> None:
         idx = text.rfind("}")
         if idx != -1:
             text = text[:idx] + on_new_intent_block + text[idx:]
+
+    if "fun onResume(" not in text:
+        on_resume_block = """
+  override fun onResume() {
+    super.onResume()
+    OpenDmInsets.apply(this)
+    OpenDmMediaBridge.setCurrentActivity(this)
+  }
+"""
+        idx = text.rfind("}")
+        if idx != -1:
+            text = text[:idx] + on_resume_block + text[idx:]
 
     ma.write_text(text, encoding="utf-8")
     print("Patched MainActivity.kt")
@@ -118,13 +137,14 @@ def patch_manifest() -> None:
     assert app is not None, "<application> missing in AndroidManifest.xml"
     app.set(a_attr("usesCleartextTraffic"), "true")
 
-    # Add ACTION_SEND intent-filter to MainActivity
+    # Add ACTION_SEND intent-filter & adjustResize to MainActivity
     main_act = None
     for act in app.findall("activity"):
         if act.get(a_attr("name")) in (".MainActivity", "org.opendm.app.MainActivity"):
             main_act = act
             break
     if main_act is not None:
+        main_act.set(a_attr("windowSoftInputMode"), "adjustResize")
         has_send = any(
             act.get(a_attr("name")) == "android.intent.action.SEND"
             for filt in main_act.findall("intent-filter")
@@ -144,6 +164,9 @@ def patch_manifest() -> None:
             {
                 a_attr("name"): ".OpenDmBrowserActivity",
                 a_attr("exported"): "false",
+                a_attr("launchMode"): "singleTop",
+                a_attr("configChanges"): "orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode",
+                a_attr("windowSoftInputMode"): "adjustResize",
                 a_attr("theme"): "@style/Theme.AppCompat.NoActionBar",
             },
         )

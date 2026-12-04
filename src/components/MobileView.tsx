@@ -94,9 +94,16 @@ export const MobileView: React.FC<Props> = ({
   const normalizeToUrl = (raw: string): string => {
     const trimmed = raw.trim();
     if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    const embedded = trimmed.match(/https?:\/\/\S+/i);
+    if (embedded) return embedded[0];
     if (/^[^\s]+\.[^\s]{2,}/.test(trimmed)) return `https://${trimmed}`;
     return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
   };
+
+  const isVideoLikeUrl = (u: string): boolean =>
+    /(youtube\.com\/(watch|shorts\/|live\/)|youtu\.be\/|tiktok\.com\/.*\/video\/|vm\.tiktok\.com\/|vimeo\.com\/\d+|dailymotion\.com\/video\/|dai\.ly\/|instagram\.com\/(reel|reels|p|tv)\/|(twitter|x)\.com\/[^/]+\/status\/|facebook\.com\/.*(videos|watch|reel)|fb\.watch\/|twitch\.tv\/videos\/|reddit\.com\/r\/[^/]+\/comments\/|\.(mp4|m3u8|mpd|webm|mov|mkv)(\?|$))/i.test(
+      u
+    );
 
   const openIntegratedBrowser = async (targetUrl?: string) => {
     const raw = (targetUrl ?? urlInput).trim();
@@ -105,16 +112,14 @@ export const MobileView: React.FC<Props> = ({
     setUrlInput(finalUrl);
     setUrlEdited(false);
     setError(null);
+    const videoLink = isVideoLikeUrl(finalUrl);
     if (/android/i.test(navigator.userAgent)) {
-      try {
-        const resp = await fetch("http://127.0.0.1:45679/open-browser", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: finalUrl }),
-        });
-        if (resp.ok) return;
-      } catch {
-        // fallback to analyze if bridge isn't reachable
+      const opened = await api.openNativeBrowser(finalUrl);
+      if (opened) {
+        // Lien direct vers une vidéo : on lance aussi l'analyse dans l'appli
+        // pour afficher immédiatement la carte « Vidéo trouvée ».
+        if (videoLink) void handleAnalyze(finalUrl);
+        return;
       }
     }
     await handleAnalyze(finalUrl);
@@ -343,20 +348,26 @@ export const MobileView: React.FC<Props> = ({
                     padding: "10px 6px",
                     justifyContent: "center",
                   }}
-                  onClick={async () => {
-                    if (/android/i.test(navigator.userAgent)) {
-                      try {
-                        await fetch("http://127.0.0.1:45679/open-browser", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ url: p.url }),
-                        });
-                        return;
-                      } catch {
-                        // fallback to URL probe
+                  onClick={() => {
+                    const typed = urlInput.trim();
+                    let portalTarget = p.url;
+                    if (urlEdited && typed) {
+                      if (/https?:\/\//i.test(typed) || /^[^\s]+\.[^\s]{2,}/.test(typed)) {
+                        portalTarget = normalizeToUrl(typed);
+                      } else {
+                        const q = encodeURIComponent(typed);
+                        if (p.name === "YouTube") {
+                          portalTarget = `https://www.youtube.com/results?search_query=${q}`;
+                        } else if (p.name === "TikTok") {
+                          portalTarget = `https://www.tiktok.com/search?q=${q}`;
+                        } else if (p.name === "Vimeo") {
+                          portalTarget = `https://vimeo.com/search?q=${q}`;
+                        } else if (p.name === "Daily") {
+                          portalTarget = `https://www.dailymotion.com/search/${q}/videos`;
+                        }
                       }
                     }
-                    handleAnalyze(p.url);
+                    void openIntegratedBrowser(portalTarget);
                   }}
                 >
                   <div
@@ -667,16 +678,7 @@ export const MobileView: React.FC<Props> = ({
                       title="Lire (Lecteur intégré)"
                       onClick={async () => {
                         if (/android/i.test(navigator.userAgent)) {
-                          try {
-                            await fetch("http://127.0.0.1:45679/play", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ path: t.output_path }),
-                            });
-                            return;
-                          } catch {
-                            // fallback
-                          }
+                          if (await api.playNativeMedia(t.output_path)) return;
                         }
                         onOpenTaskModal(t);
                       }}

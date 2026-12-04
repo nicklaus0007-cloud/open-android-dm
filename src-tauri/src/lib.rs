@@ -92,6 +92,37 @@ async fn take_pending_intercept(
     Ok(state.engine.take_pending_intercept().await)
 }
 
+/// Android : demande au pont natif Kotlin (127.0.0.1:45679) d'ouvrir le navigateur
+/// intégré directement sur l'URL exacte (vidéo YouTube, TikTok, etc.).
+#[tauri::command]
+async fn open_native_browser(url: String) -> Result<bool, String> {
+    let body = serde_json::json!({ "url": url }).to_string();
+    let resp = reqwest::Client::new()
+        .post("http://127.0.0.1:45679/open-browser")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(resp.status().is_success())
+}
+
+/// Android : lance le lecteur vidéo/audio natif (ExoPlayer) sur un fichier téléchargé.
+#[tauri::command]
+async fn play_native_media(path: String) -> Result<bool, String> {
+    let body = serde_json::json!({ "path": path }).to_string();
+    let resp = reqwest::Client::new()
+        .post("http://127.0.0.1:45679/play")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(resp.status().is_success())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime failed");
@@ -172,7 +203,9 @@ pub fn run() {
             pause_download,
             resume_download,
             remove_download,
-            take_pending_intercept
+            take_pending_intercept,
+            open_native_browser,
+            play_native_media
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

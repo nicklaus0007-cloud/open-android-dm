@@ -20,6 +20,7 @@ class OpenDmPlayerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val playerView = PlayerView(this)
         setContentView(playerView)
+        OpenDmInsets.apply(this, 0xFF000000.toInt(), playerView)
 
         val filePath = intent.getStringExtra("path") ?: run {
             finish()
