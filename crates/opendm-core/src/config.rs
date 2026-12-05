@@ -110,20 +110,26 @@ pub fn config_file_path() -> PathBuf {
 }
 
 pub async fn load_or_create_config() -> OpenDmConfig {
-    let path = config_file_path();
-    if let Ok(bytes) = tokio::fs::read(&path).await {
+    load_or_create_config_at(&config_file_path()).await
+}
+
+pub async fn load_or_create_config_at(path: &Path) -> OpenDmConfig {
+    if let Ok(bytes) = tokio::fs::read(path).await {
         if let Ok(cfg) = serde_json::from_slice::<OpenDmConfig>(&bytes) {
             return cfg;
         }
     }
     let default_cfg = OpenDmConfig::default();
-    let _ = save_config(&default_cfg).await;
+    let _ = save_config_at(&default_cfg, path).await;
     default_cfg
 }
 
 pub async fn save_config(config: &OpenDmConfig) -> Result<()> {
-    let path = config_file_path();
-    if let Some(parent) = Path::new(&path).parent() {
+    save_config_at(config, &config_file_path()).await
+}
+
+pub async fn save_config_at(config: &OpenDmConfig, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     let json = serde_json::to_string_pretty(config)?;

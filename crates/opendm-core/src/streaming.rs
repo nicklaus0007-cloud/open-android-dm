@@ -191,6 +191,7 @@ pub struct StreamProgress {
     pub progress_pct: Option<f32>,
     pub eta_seconds: Option<u64>,
     pub muxing: bool,
+    pub status_text: Option<String>,
     pub resolved_title: Option<String>,
     pub final_path: Option<String>,
 }
@@ -343,6 +344,10 @@ where
                                 let eta_seconds = val
                                     .get("eta_seconds")
                                     .and_then(|v| v.as_u64());
+                                let status_text = val
+                                    .get("status_text")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
                                 let resolved_title = val
                                     .get("title")
                                     .and_then(|v| v.as_str())
@@ -359,6 +364,7 @@ where
                                     progress_pct,
                                     eta_seconds,
                                     muxing: status == "muxing",
+                                    status_text,
                                     resolved_title,
                                     final_path,
                                 });

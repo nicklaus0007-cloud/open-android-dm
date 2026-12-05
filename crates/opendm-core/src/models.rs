@@ -102,6 +102,8 @@ pub struct DownloadTask {
     pub download_subtitles: bool,
     #[serde(default)]
     pub progress_pct: Option<f32>,
+    #[serde(default)]
+    pub status_text: Option<String>,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

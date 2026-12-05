@@ -92,12 +92,14 @@ function mobileStageText(t: DownloadTask, pct: number): string {
     case "queued":
       return "En file d'attente…";
     case "detecting_content":
-      return "Analyse de la vidéo…";
+      return t.status_text || "Analyse de la vidéo…";
     case "downloading_file":
     case "processing_stream":
-      return pct > 0 ? `Téléchargement • ${pct}%` : "Démarrage du téléchargement…";
+      if (pct > 0) return `Téléchargement • ${pct}%`;
+      if (t.downloaded_bytes > 0) return "Téléchargement en cours…";
+      return t.status_text || "Démarrage du téléchargement…";
     case "assembling_and_muxing":
-      return "Conversion / Assemblage FFmpeg…";
+      return t.status_text || "Conversion / Assemblage FFmpeg…";
     case "post_processing":
       return "Finalisation…";
     case "paused":
@@ -423,7 +425,12 @@ export const MobileView: React.FC<Props> = ({
                   flex: 1,
                 }}
               >
-                ⬇ Téléchargement en cours ({runningTasks.length}) : {first.filename} — {firstPct}%
+                ⬇ Téléchargement en cours ({runningTasks.length}) : {first.filename} —{" "}
+                {firstPct > 0
+                  ? `${firstPct}%`
+                  : first.downloaded_bytes > 0
+                    ? formatBytes(first.downloaded_bytes)
+                    : first.status_text || "Démarrage…"}
               </span>
               <button
                 className="btn btn-primary"
@@ -756,8 +763,10 @@ export const MobileView: React.FC<Props> = ({
                       }}
                     >
                       <span>
-                        {t.downloaded_bytes > 0 && t.total_bytes
-                          ? `${formatBytes(t.downloaded_bytes)} / ${formatBytes(t.total_bytes)}`
+                        {t.downloaded_bytes > 0
+                          ? t.total_bytes
+                            ? `${formatBytes(t.downloaded_bytes)} / ${formatBytes(t.total_bytes)}`
+                            : `${formatBytes(t.downloaded_bytes)} reçus`
                           : pct > 0
                             ? `${pct}%`
                             : t.stage === "failed"

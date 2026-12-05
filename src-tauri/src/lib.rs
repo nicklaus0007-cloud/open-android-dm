@@ -142,6 +142,9 @@ pub fn run() {
     builder
         .setup(move |app| {
             let data_dir = app.path().app_data_dir().ok();
+            #[cfg(target_os = "android")]
+            let dl_dir = data_dir.as_ref().map(|p| p.join("Downloads"));
+            #[cfg(not(target_os = "android"))]
             let dl_dir = app.path().download_dir().ok().map(|p| p.join("OpenDM"));
 
             let engine = runtime

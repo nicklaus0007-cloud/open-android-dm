@@ -26,6 +26,7 @@ use uuid::Uuid;
 pub struct OpenDmEngine {
     pub client: Client,
     pub config: Arc<RwLock<OpenDmConfig>>,
+    pub config_path: PathBuf,
     pub tool_status: Arc<RwLock<ToolStatus>>,
     pub tasks: Arc<RwLock<HashMap<Uuid, DownloadTask>>>,
     pub cancel_tokens: Arc<RwLock<HashMap<Uuid, watch::Sender<bool>>>>,
@@ -44,7 +45,11 @@ impl OpenDmEngine {
         data_dir: Option<PathBuf>,
         download_dir_override: Option<PathBuf>,
     ) -> Result<Self> {
-        let mut cfg = config::load_or_create_config().await;
+        let config_path = data_dir
+            .as_ref()
+            .map(|d| d.join("config.json"))
+            .unwrap_or_else(config::config_file_path);
+        let mut cfg = config::load_or_create_config_at(&config_path).await;
         if let Some(ref dl) = download_dir_override {
             cfg.download_dir = dl.to_string_lossy().to_string();
         }
@@ -75,6 +80,7 @@ impl OpenDmEngine {
         let engine = Self {
             client,
             config: Arc::new(RwLock::new(cfg)),
+            config_path,
             tool_status: Arc::new(RwLock::new(tools)),
             tasks: Arc::new(RwLock::new(tasks_map)),
             cancel_tokens: Arc::new(RwLock::new(HashMap::new())),
@@ -118,7 +124,7 @@ impl OpenDmEngine {
 
     pub async fn update_config(&self, new_cfg: OpenDmConfig) -> Result<ToolStatus> {
         let tools = config::initialize_environment(&new_cfg).await?;
-        config::save_config(&new_cfg).await?;
+        config::save_config_at(&new_cfg, &self.config_path).await?;
         let new_sem = Arc::new(Semaphore::new(new_cfg.max_concurrent_downloads.max(1)));
         *self.queue_semaphore.write().await = new_sem;
         *self.config.write().await = new_cfg;
@@ -257,13 +263,8 @@ impl OpenDmEngine {
         };
 
         let output_path = postprocess::unique_output_path(&output_dir, &initial_filename);
-        let initial_ct = if req.format_id.is_some()
-            || req.url.to_lowercase().contains("youtube.com")
-            || req.url.to_lowercase().contains("youtu.be")
-            || req.url.to_lowercase().contains("tiktok.com")
-            || req.url.to_lowercase().contains(".m3u8")
-            || req.url.to_lowercase().contains(".mpd")
-        {
+        let is_stream = req.format_id.is_some() || detector::is_streaming_url(&req.url);
+        let initial_ct = if is_stream {
             ContentType::StreamingVideo
         } else {
             ContentType::StandardFile
@@ -278,6 +279,8 @@ impl OpenDmEngine {
 
         let initial_stage = if is_scheduled {
             DownloadStage::Scheduled
+        } else if is_stream {
+            DownloadStage::ProcessingStream
         } else {
             DownloadStage::DetectingContent
         };
@@ -308,6 +311,11 @@ impl OpenDmEngine {
             cookies: req.cookies.clone(),
             download_subtitles: req.download_subtitles,
             progress_pct: Some(0.0),
+            status_text: if !is_scheduled && is_stream {
+                Some("Connexion à la source…".to_string())
+            } else {
+                None
+            },
             error: None,
             created_at: now,
             updated_at: now,
@@ -359,23 +367,38 @@ impl OpenDmEngine {
             }
         };
 
-        self.set_stage(id, DownloadStage::DetectingContent).await;
-        let probe = match self
-            .probe_with_headers(
-                &snapshot.url,
-                snapshot.referrer.as_deref(),
-                snapshot.user_agent.as_deref(),
-                snapshot.cookies.as_deref(),
-            )
-            .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                if !self.is_paused_or_canceled(id).await {
-                    self.fail_task(id, e.to_string()).await;
+        let probe = if snapshot.content_type == ContentType::StreamingVideo {
+            ProbeResult {
+                url: snapshot.url.clone(),
+                filename: snapshot.filename.clone(),
+                content_type: ContentType::StreamingVideo,
+                mime_type: Some("video/mp4".to_string()),
+                total_bytes: None,
+                supports_ranges: false,
+                title: title_hint.clone(),
+                thumbnail: None,
+                duration_seconds: None,
+                formats: vec![],
+            }
+        } else {
+            self.set_stage(id, DownloadStage::DetectingContent).await;
+            match self
+                .probe_with_headers(
+                    &snapshot.url,
+                    snapshot.referrer.as_deref(),
+                    snapshot.user_agent.as_deref(),
+                    snapshot.cookies.as_deref(),
+                )
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    if !self.is_paused_or_canceled(id).await {
+                        self.fail_task(id, e.to_string()).await;
+                    }
+                    drop(permit);
+                    return;
                 }
-                drop(permit);
-                return;
             }
         };
 
@@ -490,6 +513,18 @@ impl OpenDmEngine {
                         self.set_stage(id, DownloadStage::PostProcessing).await;
                         match postprocess::finalize_download(&part_paths, &output_path).await {
                             Ok(final_size) => {
+                                #[cfg(target_os = "android")]
+                                {
+                                    let _ = self
+                                        .client
+                                        .post("http://127.0.0.1:45679/export")
+                                        .json(&serde_json::json!({
+                                            "path": output_path.to_string_lossy()
+                                        }))
+                                        .timeout(std::time::Duration::from_secs(10))
+                                        .send()
+                                        .await;
+                                }
                                 let sha = postprocess::compute_sha256(&output_path).await.ok();
                                 self.complete_task(id, final_size, sha).await;
                             }
@@ -589,6 +624,7 @@ impl OpenDmEngine {
         task.stage = DownloadStage::Paused;
         task.speed_bps = 0;
         task.eta_seconds = None;
+        task.status_text = None;
         task.updated_at = Utc::now();
         let _ = self.history.upsert(task);
         Ok(())
@@ -626,6 +662,9 @@ impl OpenDmEngine {
             .await
             .ok_or_else(|| anyhow!("Tâche introuvable"))?;
 
+        #[cfg(target_os = "android")]
+        let output_dir = PathBuf::from(&cfg.download_dir);
+        #[cfg(not(target_os = "android"))]
         let output_dir = PathBuf::from(&existing.output_path)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -645,6 +684,10 @@ impl OpenDmEngine {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.cancel_tokens.write().await.insert(id, cancel_tx);
 
+        let is_stream = existing.content_type == ContentType::StreamingVideo
+            || existing.selected_format.is_some()
+            || detector::is_streaming_url(&existing.url);
+
         {
             let mut tasks = self.tasks.write().await;
             if let Some(t) = tasks.get_mut(&id) {
@@ -654,7 +697,12 @@ impl OpenDmEngine {
                 t.speed_bps = 0;
                 t.eta_seconds = None;
                 t.progress_pct = Some(0.0);
-                t.stage = DownloadStage::DetectingContent;
+                t.status_text = Some("Reprise du téléchargement…".to_string());
+                t.stage = if is_stream {
+                    DownloadStage::ProcessingStream
+                } else {
+                    DownloadStage::DetectingContent
+                };
                 t.updated_at = Utc::now();
                 let _ = self.history.upsert(t);
             }
@@ -768,6 +816,7 @@ impl OpenDmEngine {
                     t.eta_seconds = Some((tot - sp.downloaded_bytes) / spd);
                 }
             }
+            t.status_text = sp.status_text;
             if !has_explicit_filename && detector::is_generic_filename(&t.filename) {
                 if let Some(title) = sp.resolved_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     let ext = std::path::Path::new(&t.filename)
@@ -790,6 +839,7 @@ impl OpenDmEngine {
                 t.total_bytes = Some(final_size);
             }
             t.progress_pct = Some(100.0);
+            t.status_text = None;
             t.sha256 = sha256;
             t.speed_bps = 0;
             t.eta_seconds = Some(0);
@@ -804,6 +854,7 @@ impl OpenDmEngine {
             t.stage = DownloadStage::Failed;
             t.speed_bps = 0;
             t.eta_seconds = None;
+            t.status_text = None;
             t.error = Some(msg);
             t.updated_at = Utc::now();
             let _ = self.history.upsert(t);

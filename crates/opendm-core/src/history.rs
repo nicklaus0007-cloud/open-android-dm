@@ -72,6 +72,7 @@ impl HistoryStore {
                         task.stage = DownloadStage::Paused;
                         task.speed_bps = 0;
                         task.eta_seconds = None;
+                        task.status_text = None;
                     }
                     tasks.push(task);
                 }
@@ -126,6 +127,7 @@ mod tests {
             cookies: None,
             download_subtitles: false,
             progress_pct: Some(100.0),
+            status_text: None,
             error: None,
             created_at: now,
             updated_at: now,

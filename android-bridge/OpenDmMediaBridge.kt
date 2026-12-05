@@ -35,12 +35,15 @@ import kotlin.concurrent.thread
  */
 object OpenDmMediaBridge {
     private const val PORT = 45679
-    private const val YTDLP_BUNDLE_STAMP = "0.18.1-2026-v2"
+    private const val YTDLP_BUNDLE_STAMP = "0.18.1-2026-v3"
 
     @Volatile
     private var started = false
     @Volatile
     private var mediaInitialized = false
+    @Volatile
+    private var mediaInitError: String? = null
+    private val initLock = Any()
     private val initLatch = CountDownLatch(1)
     private lateinit var appCtx: Context
     @Volatile
@@ -48,6 +51,7 @@ object OpenDmMediaBridge {
 
     class DownloadJobState(
         @Volatile var status: String = "running",
+        @Volatile var statusText: String? = "Préparation du moteur vidéo…",
         @Volatile var progressPct: Float = 0f,
         @Volatile var downloadedBytes: Long = 0L,
         @Volatile var totalBytes: Long? = null,
@@ -118,20 +122,7 @@ object OpenDmMediaBridge {
 
         thread(isDaemon = true, name = "OpenDmMediaInit") {
             try {
-                // Force le remplacement d'un ancien yt-dlp mis en cache lors d'une mise à jour d'APK
-                val prefs = appCtx.getSharedPreferences("opendm_bridge", Context.MODE_PRIVATE)
-                if (prefs.getString("ytdlp_bundle_stamp", null) != YTDLP_BUNDLE_STAMP) {
-                    val staleBin = File(File(appCtx.noBackupFilesDir, "youtubedl-android"), "yt-dlp")
-                    if (staleBin.exists()) {
-                        staleBin.delete()
-                    }
-                }
-                YoutubeDL.getInstance().init(appCtx)
-                FFmpeg.getInstance().init(appCtx)
-                prefs.edit().putString("ytdlp_bundle_stamp", YTDLP_BUNDLE_STAMP).apply()
-                mediaInitialized = true
-            } catch (e: Throwable) {
-                e.printStackTrace()
+                initializeMediaEngineLocked()
             } finally {
                 initLatch.countDown()
             }
@@ -150,23 +141,46 @@ object OpenDmMediaBridge {
         }
     }
 
-    private fun ensureMediaReady() {
-        try {
-            initLatch.await(30, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
+    private fun initializeMediaEngineLocked() {
+        synchronized(initLock) {
+            if (mediaInitialized) return
+            try {
+                // youtubedl-android place le binaire dans noBackupFilesDir/youtubedl-android/yt-dlp/yt-dlp
+                val prefs = appCtx.getSharedPreferences("opendm_bridge", Context.MODE_PRIVATE)
+                val ytdlpDir = File(File(appCtx.noBackupFilesDir, "youtubedl-android"), "yt-dlp")
+                val ytdlpBin = File(ytdlpDir, "yt-dlp")
+                if (prefs.getString("ytdlp_bundle_stamp", null) != YTDLP_BUNDLE_STAMP || !ytdlpBin.exists()) {
+                    ytdlpDir.deleteRecursively()
+                }
+                YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx)
+                if (ytdlpBin.exists() && ytdlpBin.length() > 1_000_000L) {
+                    prefs.edit().putString("ytdlp_bundle_stamp", YTDLP_BUNDLE_STAMP).apply()
+                    mediaInitError = null
+                    mediaInitialized = true
+                } else {
+                    mediaInitError = "Binaire yt-dlp introuvable après initialisation"
+                }
+            } catch (e: Throwable) {
+                e.printStackTrace()
+                mediaInitError = e.message ?: "Échec d'initialisation yt-dlp / FFmpeg"
+            }
+        }
+    }
+
+    private fun ensureMediaReady(job: DownloadJobState? = null) {
+        if (!mediaInitialized) {
+            job?.statusText = "Initialisation Python / FFmpeg…"
+            try {
+                initLatch.await(120, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+            }
         }
         if (!mediaInitialized) {
-            synchronized(this) {
-                if (!mediaInitialized) {
-                    try {
-                        YoutubeDL.getInstance().init(appCtx)
-                        FFmpeg.getInstance().init(appCtx)
-                        mediaInitialized = true
-                    } catch (e: Throwable) {
-                        e.printStackTrace()
-                    }
-                }
-            }
+            initializeMediaEngineLocked()
+        }
+        if (!mediaInitialized) {
+            throw IllegalStateException(mediaInitError ?: "Impossible d'initialiser yt-dlp / FFmpeg")
         }
     }
 
@@ -344,6 +358,11 @@ object OpenDmMediaBridge {
                         val unlockedPath = OpenDmVaultCrypto.unlockFile(vaultPath, destDir, pin)
                         200 to JSONObject().put("path", unlockedPath).toString()
                     }
+                    "/export" -> {
+                        val src = File(bodyJson.getString("path"))
+                        exportToDownloadsMediaStore(src)
+                        200 to """{"ok":true}"""
+                    }
                     else -> 404 to """{"error":"Not found"}"""
                 }
             } catch (e: Exception) {
@@ -377,6 +396,7 @@ object OpenDmMediaBridge {
             .put("progress_pct", job.progressPct.toDouble())
             .put("downloaded_bytes", job.downloadedBytes)
             .put("speed_bps", job.speedBps)
+        job.statusText?.let { obj.put("status_text", it) }
         job.totalBytes?.let { obj.put("total_bytes", it) }
         job.etaSeconds?.let { obj.put("eta_seconds", it) }
         job.title?.let { obj.put("title", it) }
@@ -425,44 +445,205 @@ object OpenDmMediaBridge {
     private fun isGenericStem(stem: String): Boolean =
         genericStems.contains(stem.trim().lowercase())
 
+    private fun normalizeTargetUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return trimmed.replace(Regex("""^(https?://)m\.youtube\.com(?=/|$)""", RegexOption.IGNORE_CASE), "$1www.youtube.com")
+    }
+
+    private fun hostOf(urlStr: String): String {
+        return try {
+            val uri = URI(urlStr)
+            (uri.host ?: URL(urlStr).host ?: "").lowercase()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun isYoutubeHost(host: String): Boolean {
+        return host == "youtube.com" || host.endsWith(".youtube.com") ||
+            host == "youtu.be" || host.endsWith(".youtu.be") ||
+            host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com")
+    }
+
+    private fun extractorCookieDomain(host: String): String? {
+        return when {
+            isYoutubeHost(host) -> ".youtube.com"
+            host == "tiktok.com" || host.endsWith(".tiktok.com") -> ".tiktok.com"
+            host == "instagram.com" || host.endsWith(".instagram.com") -> ".instagram.com"
+            host == "facebook.com" || host.endsWith(".facebook.com") || host == "fb.watch" -> ".facebook.com"
+            host == "x.com" || host.endsWith(".x.com") -> ".x.com"
+            host == "twitter.com" || host.endsWith(".twitter.com") -> ".twitter.com"
+            host == "vimeo.com" || host.endsWith(".vimeo.com") -> ".vimeo.com"
+            host == "dailymotion.com" || host.endsWith(".dailymotion.com") || host == "dai.ly" -> ".dailymotion.com"
+            host == "twitch.tv" || host.endsWith(".twitch.tv") -> ".twitch.tv"
+            host == "reddit.com" || host.endsWith(".reddit.com") -> ".reddit.com"
+            host == "soundcloud.com" || host.endsWith(".soundcloud.com") -> ".soundcloud.com"
+            host == "bilibili.com" || host.endsWith(".bilibili.com") -> ".bilibili.com"
+            else -> null
+        }
+    }
+
+    private fun hasYoutubeAuthCookies(cookies: String): Boolean {
+        return cookies.contains("LOGIN_INFO=") &&
+            (cookies.contains("SAPISID=") ||
+                cookies.contains("__Secure-1PSAPISID=") ||
+                cookies.contains("__Secure-3PSAPISID="))
+    }
+
+    private fun resolveCookies(url: String, passedCookies: String): String {
+        if (passedCookies.isNotBlank()) return passedCookies.trim()
+        return try {
+            val cm = android.webkit.CookieManager.getInstance()
+            val host = hostOf(url)
+            val direct = cm.getCookie(url)
+            if (!direct.isNullOrBlank()) {
+                direct.trim()
+            } else if (isYoutubeHost(host)) {
+                cm.getCookie("https://www.youtube.com")?.trim() ?: ""
+            } else {
+                ""
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun writeNetscapeCookieFile(
+        cookiesHeader: String,
+        domain: String,
+        tag: String,
+        includeSubdomains: Boolean = domain.startsWith(".")
+    ): File? {
+        if (cookiesHeader.isBlank() || domain.isBlank()) return null
+        val subFlag = if (includeSubdomains) "TRUE" else "FALSE"
+        val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        var count = 0
+        for (part in cookiesHeader.split(";")) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim()
+            if (name.isEmpty() ||
+                name.contains('\t') || name.contains('\n') || name.contains('\r') ||
+                value.contains('\t') || value.contains('\n') || value.contains('\r')
+            ) {
+                continue
+            }
+            sb.append(domain).append('\t')
+                .append(subFlag).append('\t')
+                .append("/\tTRUE\t0\t")
+                .append(name).append('\t')
+                .append(value).append('\n')
+            count++
+        }
+        if (count == 0) return null
+        val safeTag = tag.replace(Regex("""[^a-zA-Z0-9_-]"""), "_")
+        val file = File(appCtx.cacheDir, "opendm_cookies_$safeTag.txt")
+        file.writeText(sb.toString(), Charsets.UTF_8)
+        return file
+    }
+
+    private fun applyRequestContext(
+        req: YoutubeDLRequest,
+        url: String,
+        referrer: String,
+        userAgent: String,
+        rawCookies: String,
+        tag: String
+    ): File? {
+        val host = hostOf(url)
+        val cookies = resolveCookies(url, rawCookies)
+        val extDomain = extractorCookieDomain(host)
+
+        return when {
+            isYoutubeHost(host) -> {
+                // Ne pas injecter --user-agent ni --referer sur YouTube (yt-dlp utilise ses clients dédiés)
+                if (cookies.isNotEmpty() && hasYoutubeAuthCookies(cookies)) {
+                    writeNetscapeCookieFile(cookies, ".youtube.com", tag, true)?.also {
+                        req.addOption("--cookies", it.absolutePath)
+                    }
+                } else {
+                    null
+                }
+            }
+            extDomain != null -> {
+                if (referrer.isNotEmpty()) req.addOption("--referer", referrer)
+                if (cookies.isNotEmpty()) {
+                    writeNetscapeCookieFile(cookies, extDomain, tag, true)?.also {
+                        req.addOption("--cookies", it.absolutePath)
+                    }
+                } else {
+                    null
+                }
+            }
+            else -> {
+                if (referrer.isNotEmpty()) req.addOption("--referer", referrer)
+                if (userAgent.isNotEmpty()) req.addOption("--user-agent", userAgent)
+                if (cookies.isNotEmpty() && host.isNotEmpty()) {
+                    writeNetscapeCookieFile(cookies, host, tag, false)?.also {
+                        req.addOption("--cookies", it.absolutePath)
+                    }
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun parseMetricNumber(raw: String?): Double? {
+        val s = raw?.trim() ?: return null
+        if (s.isEmpty() || s == "NA" || s == "None" || s == "Unknown") return null
+        return s.toDoubleOrNull()
+    }
+
     private fun handleProbe(req: JSONObject): String {
         ensureMediaReady()
-        val url = req.getString("url")
+        val url = normalizeTargetUrl(req.getString("url"))
         val referrer = req.optString("referrer", "")
         val userAgent = req.optString("user_agent", "")
         val cookies = req.optString("cookies", "")
 
-        val probeReq = YoutubeDLRequest(url).apply {
-            addOption("--no-playlist")
-            addOption("--socket-timeout", "20")
-            if (referrer.isNotEmpty()) addOption("--referer", referrer)
-            if (userAgent.isNotEmpty()) addOption("--user-agent", userAgent)
-            if (cookies.isNotEmpty()) addOption("--add-header", "Cookie:$cookies")
-        }
-        val info = YoutubeDL.getInstance().getInfo(probeReq)
-
-        val formatsArr = JSONArray()
-        info.formats?.forEach { f ->
-            formatsArr.put(
-                JSONObject()
-                    .put("format_id", f.formatId ?: "")
-                    .put("ext", f.ext ?: "mp4")
-                    .put("width", f.width)
-                    .put("height", f.height)
-                    .put("fps", f.fps)
-                    .put("vcodec", f.vcodec ?: "none")
-                    .put("acodec", f.acodec ?: "none")
-                    .put("filesize", f.fileSize)
+        var cookieFile: File? = null
+        try {
+            val probeReq = YoutubeDLRequest(url).apply {
+                addOption("--no-playlist")
+                addOption("--socket-timeout", "15")
+            }
+            cookieFile = applyRequestContext(
+                probeReq,
+                url,
+                referrer,
+                userAgent,
+                cookies,
+                "probe_${UUID.randomUUID()}"
             )
-        }
+            val info = YoutubeDL.getInstance().getInfo(probeReq)
 
-        return JSONObject()
-            .put("title", info.title ?: "video")
-            .put("ext", info.ext ?: "mp4")
-            .put("thumbnail", info.thumbnail)
-            .put("duration", info.duration)
-            .put("formats", formatsArr)
-            .toString()
+            val formatsArr = JSONArray()
+            info.formats?.forEach { f ->
+                formatsArr.put(
+                    JSONObject()
+                        .put("format_id", f.formatId ?: "")
+                        .put("ext", f.ext ?: "mp4")
+                        .put("width", f.width)
+                        .put("height", f.height)
+                        .put("fps", f.fps)
+                        .put("vcodec", f.vcodec ?: "none")
+                        .put("acodec", f.acodec ?: "none")
+                        .put("filesize", f.fileSize)
+                )
+            }
+
+            return JSONObject()
+                .put("title", info.title ?: "video")
+                .put("ext", info.ext ?: "mp4")
+                .put("thumbnail", info.thumbnail)
+                .put("duration", info.duration)
+                .put("formats", formatsArr)
+                .toString()
+        } finally {
+            cookieFile?.delete()
+        }
     }
 
     private fun startAsyncDownload(req: JSONObject): String {
@@ -479,9 +660,13 @@ object OpenDmMediaBridge {
     }
 
     private fun runDownloadJob(processId: String, req: JSONObject, job: DownloadJobState) {
+        var cookieFile: File? = null
+        val errorLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recentLines = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {
-            ensureMediaReady()
-            val url = req.getString("url")
+            ensureMediaReady(job)
+            job.statusText = "Connexion à la source vidéo…"
+            val normalizedUrl = normalizeTargetUrl(req.getString("url"))
             val outputPath = req.getString("output_path")
             val formatId = req.optString("format_id", "bestvideo+bestaudio/best")
             val container = req.optString("target_container", "")
@@ -501,17 +686,26 @@ object OpenDmMediaBridge {
             }
             val effContainer = container.lowercase().ifEmpty { extFromPath.ifEmpty { "mp4" } }
 
-            val dlReq = YoutubeDLRequest(url)
+            val dlReq = YoutubeDLRequest(normalizedUrl)
             dlReq.addOption("-f", normalizeFormatSelector(formatId))
             dlReq.addOption("-o", "$baseNoExt.%(ext)s")
+            dlReq.addOption("--progress")
             dlReq.addOption("--newline")
+            dlReq.addOption("--progress-delta", "0.4")
+            dlReq.addOption(
+                "--progress-template",
+                "download:OPENDM_PROG:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress._percent)s|%(progress.fragment_index)s|%(progress.fragment_count)s"
+            )
             dlReq.addOption("--no-playlist")
             dlReq.addOption("--no-simulate")
+            dlReq.addOption("--socket-timeout", "15")
+            dlReq.addOption("--retries", "3")
+            dlReq.addOption("--fragment-retries", "3")
+            dlReq.addOption("--concurrent-fragments", "4")
             dlReq.addOption("--print", "before_dl:OPENDM_TITLE:%(title)s")
 
-            if (referrer.isNotEmpty()) dlReq.addOption("--referer", referrer)
-            if (userAgent.isNotEmpty()) dlReq.addOption("--user-agent", userAgent)
-            if (cookies.isNotEmpty()) dlReq.addOption("--add-header", "Cookie:$cookies")
+            cookieFile = applyRequestContext(dlReq, normalizedUrl, referrer, userAgent, cookies, processId)
+
             if (subtitles) {
                 dlReq.addOption("--write-subs")
                 dlReq.addOption("--sub-langs", "all")
@@ -526,25 +720,119 @@ object OpenDmMediaBridge {
                 dlReq.addOption("--merge-output-format", mergeFmt)
             }
 
-            YoutubeDL.getInstance().execute(dlReq, processId) { progress, eta, line ->
+            var streamCount = 0
+            var completedStreamsBytes = 0L
+            var currentStreamMaxBytes = 0L
+
+            YoutubeDL.getInstance().execute(dlReq, processId, true) { progress, eta, line ->
                 val txt = line ?: ""
                 for (sub in txt.split('\r', '\n')) {
                     val s = sub.trim()
                     if (s.isEmpty()) continue
+
+                    if (s.startsWith("ERROR:")) {
+                        errorLines.add(s)
+                        continue
+                    }
+
+                    if (!s.startsWith("OPENDM_PROG:") && !s.startsWith("OPENDM_TITLE:")) {
+                        if (recentLines.size >= 12) recentLines.removeAt(0)
+                        recentLines.add(s)
+                    }
+
+                    if (s.startsWith("WARNING:") && s.contains("Retrying", ignoreCase = true)) {
+                        job.statusText = "Nouvelle tentative réseau…"
+                    } else if (job.downloadedBytes == 0L) {
+                        when {
+                            s.contains("Downloading webpage") ->
+                                job.statusText = "Ouverture de la page vidéo…"
+                            s.contains("Downloading player") || s.contains("Solving JS") || s.contains("[jsc]") ->
+                                job.statusText = "Déchiffrement du lecteur vidéo…"
+                            s.contains("API JSON") ->
+                                job.statusText = "Récupération des flux vidéo…"
+                            s.contains("m3u8", ignoreCase = true) || s.contains("MPD") ->
+                                job.statusText = "Lecture du flux streaming…"
+                        }
+                    }
+
                     if (s.startsWith("OPENDM_TITLE:")) {
                         val t = s.removePrefix("OPENDM_TITLE:").trim()
                         if (t.isNotEmpty() && t != "NA") {
                             job.title = t
                         }
+                        if (job.downloadedBytes == 0L) {
+                            job.statusText = "Démarrage du flux média…"
+                        }
+                        continue
                     }
+
+                    if (s.startsWith("[download] Destination:")) {
+                        streamCount++
+                        if (streamCount > 1) {
+                            completedStreamsBytes += currentStreamMaxBytes
+                            currentStreamMaxBytes = 0L
+                            job.statusText = "Téléchargement de la piste audio…"
+                        }
+                        continue
+                    }
+
+                    if (s.startsWith("OPENDM_PROG:")) {
+                        val cols = s.removePrefix("OPENDM_PROG:").split("|")
+                        val dlBytes = parseMetricNumber(cols.getOrNull(0))?.toLong()
+                        val totalBytes = parseMetricNumber(cols.getOrNull(1))?.toLong()
+                        val totalEst = parseMetricNumber(cols.getOrNull(2))?.toLong()
+                        val speed = parseMetricNumber(cols.getOrNull(3))?.toLong()
+                        val etaVal = parseMetricNumber(cols.getOrNull(4))?.toLong()
+                        val pctVal = parseMetricNumber(cols.getOrNull(5))?.toFloat()
+                        val fragIdx = parseMetricNumber(cols.getOrNull(6))?.toLong()
+                        val fragCnt = parseMetricNumber(cols.getOrNull(7))?.toLong()
+
+                        if (dlBytes != null && dlBytes > currentStreamMaxBytes) {
+                            currentStreamMaxBytes = dlBytes
+                        }
+                        val totalDl = completedStreamsBytes + (dlBytes ?: currentStreamMaxBytes)
+                        if (totalDl > 0L) {
+                            job.downloadedBytes = totalDl
+                        }
+
+                        val curTotal = totalBytes ?: totalEst
+                        if (curTotal != null && curTotal > 0L) {
+                            job.totalBytes = completedStreamsBytes + curTotal
+                        }
+                        if (speed != null && speed >= 0L) {
+                            job.speedBps = speed
+                        }
+                        if (etaVal != null && etaVal >= 0L) {
+                            job.etaSeconds = etaVal
+                        }
+
+                        val computedPct = when {
+                            pctVal != null -> pctVal
+                            dlBytes != null && curTotal != null && curTotal > 0L ->
+                                ((dlBytes.toDouble() / curTotal.toDouble()) * 100.0).toFloat()
+                            fragIdx != null && fragCnt != null && fragCnt > 0L ->
+                                ((fragIdx.toDouble() / fragCnt.toDouble()) * 100.0).toFloat()
+                            else -> null
+                        }
+                        if (computedPct != null) {
+                            job.progressPct = computedPct.coerceIn(0f, 100f)
+                        }
+                        if (streamCount <= 1 && job.downloadedBytes > 0L) {
+                            job.statusText = null
+                        }
+                        continue
+                    }
+
                     if (s.contains("[Merger]") || s.contains("[ExtractAudio]") || s.contains("[Fixup")) {
                         job.status = "muxing"
+                        job.statusText = "Assemblage audio/vidéo FFmpeg…"
                         if (job.progressPct < 99f) job.progressPct = 99f
                         job.speedBps = 0L
                     }
+
                     sizeRegex.find(s)?.let { m ->
                         parseSizeToBytes(m.groupValues[1], m.groupValues[2])?.let { tot ->
-                            job.totalBytes = tot
+                            job.totalBytes = completedStreamsBytes + tot
                         }
                     }
                     speedRegex.find(s)?.let { m ->
@@ -558,20 +846,11 @@ object OpenDmMediaBridge {
                         }
                     }
                 }
-                if (progress >= 0f) {
+                if (progress >= 0f && job.progressPct == 0f) {
                     job.progressPct = progress.coerceIn(0f, 100f)
                 }
-                if (eta >= 0L) {
+                if (eta >= 0L && job.etaSeconds == null) {
                     job.etaSeconds = eta
-                }
-                val tot = job.totalBytes
-                job.downloadedBytes = if (tot != null && tot > 0L && job.progressPct > 0f) {
-                    (tot.toDouble() * (job.progressPct / 100.0)).toLong()
-                } else {
-                    val prefix = outFile.nameWithoutExtension + "."
-                    outFile.parentFile?.listFiles()?.filter {
-                        it.isFile && it.name.startsWith(prefix)
-                    }?.sumOf { it.length() } ?: 0L
                 }
             }
 
@@ -608,27 +887,72 @@ object OpenDmMediaBridge {
                 }
             }
 
+            if (!finalFile.exists() || finalFile.length() == 0L) {
+                throw IllegalStateException(errorLines.lastOrNull() ?: "Aucun fichier média généré")
+            }
+
             exportToDownloadsMediaStore(finalFile)
-            val len = if (finalFile.exists()) finalFile.length() else 0L
+            val len = finalFile.length()
             job.finalPath = finalFile.absolutePath
             job.downloadedBytes = len
             job.totalBytes = len
             job.progressPct = 100f
             job.speedBps = 0L
             job.etaSeconds = 0L
+            job.statusText = null
             job.status = "completed"
         } catch (_: YoutubeDL.CanceledException) {
             job.status = "canceled"
         } catch (_: InterruptedException) {
             job.status = "canceled"
         } catch (e: Throwable) {
-            val rawMsg = e.message ?: "Erreur yt-dlp"
+            val captured = errorLines.lastOrNull()?.trim()
+            val tail = recentLines.takeLast(3).joinToString(" | ").trim()
+            val rawMsg = when {
+                !captured.isNullOrEmpty() -> captured
+                !e.message.isNullOrBlank() -> e.message!!
+                tail.isNotEmpty() -> tail
+                else -> ""
+            }
             val concise = rawMsg.lines()
                 .lastOrNull { it.trim().startsWith("ERROR:") }
                 ?.trim()
                 ?: rawMsg.trim().take(240)
-            job.error = concise.ifEmpty { "Erreur yt-dlp" }
+            val friendly = if (
+                concise.contains("Sign in to confirm", ignoreCase = true) ||
+                concise.contains("not a bot", ignoreCase = true) ||
+                concise.contains("LOGIN_REQUIRED", ignoreCase = true)
+            ) {
+                "YouTube demande une session connectée : ouvrez YouTube dans le navigateur intégré OpenDM, connectez-vous puis réessayez."
+            } else {
+                concise.ifEmpty { "Erreur yt-dlp" }
+            }
+            job.error = friendly
+            job.statusText = null
             job.status = "failed"
+        } finally {
+            try {
+                cookieFile?.delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun inferMimeType(file: File): String {
+        return when (file.extension.lowercase()) {
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "opus" -> "audio/opus"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "apk" -> "application/vnd.android.package-archive"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            else -> "application/octet-stream"
         }
     }
 
@@ -638,6 +962,7 @@ object OpenDmMediaBridge {
                 val resolver = appCtx.contentResolver
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, outFile.name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, inferMimeType(outFile))
                     put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/OpenDM")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }

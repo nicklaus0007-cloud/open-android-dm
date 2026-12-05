@@ -11,8 +11,10 @@ const STREAMING_DOMAINS: &[&str] = &[
     "music.youtube.com",
     "vimeo.com",
     "dailymotion.com",
+    "dai.ly",
     "twitch.tv",
     "tiktok.com",
+    "vm.tiktok.com",
     "soundcloud.com",
     "facebook.com",
     "fb.watch",
@@ -22,6 +24,21 @@ const STREAMING_DOMAINS: &[&str] = &[
     "reddit.com",
     "bilibili.com",
 ];
+
+pub fn is_streaming_url(url_str: &str) -> bool {
+    let Ok(parsed) = Url::parse(url_str) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or("").to_lowercase();
+    let path_lower = parsed.path().to_lowercase();
+
+    let is_manifest = path_lower.ends_with(".m3u8") || path_lower.ends_with(".mpd");
+    let is_streaming_domain = STREAMING_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+
+    is_manifest || is_streaming_domain
+}
 
 /// Stage 3: Type de Contenu
 /// Determines whether a URL is a StandardFile (direct HTTP/HTTPS) or StreamingVideo (HLS/DASH/YouTube/etc.)
@@ -38,15 +55,8 @@ pub async fn probe_url_with_headers(
     cookies: Option<&str>,
 ) -> Result<ProbeResult> {
     let parsed = Url::parse(url_str)?;
-    let host = parsed.host_str().unwrap_or("").to_lowercase();
-    let path_lower = parsed.path().to_lowercase();
 
-    let is_manifest = path_lower.ends_with(".m3u8") || path_lower.ends_with(".mpd");
-    let is_streaming_domain = STREAMING_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
-
-    if is_manifest || is_streaming_domain {
+    if is_streaming_url(url_str) {
         if let Ok(mut stream_probe) =
             streaming::probe_stream_with_headers(url_str, config, referrer, user_agent, cookies)
                 .await

@@ -82,6 +82,7 @@ export interface DownloadTask {
   cookies?: string | null;
   download_subtitles?: boolean;
   progress_pct?: number | null;
+  status_text?: string | null;
   error?: string | null;
   created_at: string;
   updated_at: string;
